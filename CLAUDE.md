@@ -1,0 +1,25 @@
+# Alfie Home
+
+The Home Repo for the Alfie project. Start every agent session here. Each Alfie repo is its own git
+clone inside this folder, ignored by this repo's git.
+
+## Repos
+
+- Alfie-iOS (native iOS storefront app, SwiftUI): `./Alfie-iOS`. Clone from `git@github.com:Mindera/Alfie-iOS.git` if missing.
+- Alfie-Android (native Android storefront app): `./Alfie-Android`. Clone from `git@github.com:Mindera/Alfie-Android.git` if missing.
+- Alfie-BFF (NestJS GraphQL backend-for-frontend the apps call): `./Alfie-BFF`. Clone from `git@github.com:Mindera/Alfie-BFF.git` if missing.
+- Alfie-Web (Next.js web front-end accelerator): `./Alfie-Web`. Clone from `git@github.com:Mindera/Alfie-Web.git` if missing.
+- Alfie-Mobile-Design-Tokens (design tokens exported from Figma, consumed by every front end): `./Alfie-Mobile-Design-Tokens`. Clone from `git@github.com:Mindera/Alfie-Mobile-Design-Tokens.git` if missing.
+
+`./sync.sh` clones every repo in this list that is missing.
+
+Before working in a repo, read its `CLAUDE.md`, or its `README.md` where it has none.
+
+To change a repo, create a branch worktree inside it and edit there, never in its main checkout:
+`git -C <repo> worktree add .claude/worktrees/<name> -b <branch>`.
+
+## Agent skills
+
+### Domain docs
+
+Multi-context: `GLOSSARY-MAP.md` at the repo root points at one `GLOSSARY.md` per context. See `docs/agents/domain.md`.
