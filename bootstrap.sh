@@ -130,6 +130,7 @@ download_skills() {
       echo "$name" >> "$SKILLS_MANIFEST"
     done
   done
+  cp "$checkout/skills/LICENSE" "$SKILLS_DIR/.mattpocock-license"
   rm -rf "$checkout"
   echo "  downloaded  $(($(wc -l < "$SKILLS_MANIFEST") - 1)) mattpocock skills at $SKILLS_TAG from $SKILLS_REPO"
 }
