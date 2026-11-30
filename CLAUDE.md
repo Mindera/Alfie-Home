@@ -11,7 +11,7 @@ clone inside this folder, ignored by this repo's git.
 - Alfie-Web (Next.js web front-end accelerator): `./Alfie-Web`. Clone from `git@github.com:Mindera/Alfie-Web.git` if missing.
 - Alfie-Mobile-Design-Tokens (design tokens exported from Figma, consumed by every front end): `./Alfie-Mobile-Design-Tokens`. Clone from `git@github.com:Mindera/Alfie-Mobile-Design-Tokens.git` if missing.
 
-`./sync.sh` clones every repo in this list that is missing.
+`./bootstrap.sh` clones every repo in this list that is missing.
 
 Before working in a repo, read its `CLAUDE.md`, or its `README.md` where it has none.
 

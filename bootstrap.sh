@@ -14,7 +14,7 @@ failures=0
 
 usage() {
   cat <<EOF
-Usage: ./sync.sh [--deps] [--update-skills]
+Usage: ./bootstrap.sh [--deps] [--update-skills]
 
 Checks access to every repo listed in CLAUDE.md that is missing and stops if
 any is unreachable. Then clones the missing repos, downloads the mattpocock
@@ -201,7 +201,7 @@ report() {
 
 next_steps() {
   echo "Not done by this script"
-  [ "$install_deps" = true ] || echo "  - dependency installs: ./sync.sh --deps"
+  [ "$install_deps" = true ] || echo "  - dependency installs: ./bootstrap.sh --deps"
   echo "  - secrets and local config: see each repo's setup docs (e.g. git secret reveal in Alfie-iOS)"
   echo "Start working: cd \"$HOME_DIR\" && claude"
 }

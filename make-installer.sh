@@ -47,6 +47,15 @@ write_file() {
 }
 
 command -v git >/dev/null 2>&1 || { echo "Missing required tool: git" >&2; exit 1; }
+
+enclosing_repo="$(git -C "$(dirname "$target")" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ ! -d "$target/.git" ] && [ -n "$enclosing_repo" ]; then
+  echo "$target would sit inside the git repository $enclosing_repo." >&2
+  echo "Run this from a folder that is not a repository, or name the target:" >&2
+  echo "  bash alfie-home-setup.sh ~/Workspace/Alfie-Home" >&2
+  exit 1
+fi
+
 mkdir -p "$target"
 target="$(cd "$target" && pwd)"
 echo "Home Repo: $target"
@@ -71,7 +80,7 @@ emit_footer() {
   cat <<'FOOTER'
 [ -d "$target/.git" ] || git -C "$target" init -q -b main
 
-"$target/sync.sh" ${setup_args[@]+"${setup_args[@]}"}
+"$target/bootstrap.sh" ${setup_args[@]+"${setup_args[@]}"}
 
 if ! git -C "$target" rev-parse -q --verify HEAD >/dev/null; then
   git -C "$target" add -A
