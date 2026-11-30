@@ -1,2 +1,11 @@
 /Alfie-*/
+
+.claude/settings.local.json
+.claude/worktrees/
+
+.env
+.env.*
+
 .DS_Store
+.idea/
+.vscode/
