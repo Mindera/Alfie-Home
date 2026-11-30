@@ -6,7 +6,7 @@ and the cross-repo docs. Agent sessions start here.
 ## Setup
 
 ```bash
-git clone git@github.com:Mindera/alfie-home.git ~/Workspace/Alfie-Home
+git clone git@github.com:Mindera/Alfie-Home.git ~/Workspace/Alfie-Home
 ~/Workspace/Alfie-Home/bootstrap.sh
 ```
 
