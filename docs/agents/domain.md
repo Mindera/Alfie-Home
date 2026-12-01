@@ -23,10 +23,16 @@ This repo is multi-context. Each context is a child repo:
 │   ├── GLOSSARY.md
 │   └── docs/adr/
 ├── Alfie-Android/
-│   └── GLOSSARY.md
-└── Alfie-BFF/
-    ├── GLOSSARY.md
-    └── docs/adr/
+│   ├── GLOSSARY.md
+│   └── docs/adr/
+├── Alfie-Web/
+│   ├── GLOSSARY.md
+│   └── docs/adr/
+├── Alfie-BFF/
+│   ├── GLOSSARY.md
+│   └── docs/adr/
+└── Alfie-Mobile-Design-Tokens/
+    └── docs/adr/                      ← no glossary yet
 ```
 
 A change to a context's glossary or ADRs is a change to that child repo: branch and PR there.
