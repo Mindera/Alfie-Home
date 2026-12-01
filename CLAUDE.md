@@ -20,6 +20,14 @@ To change a repo, create a branch worktree inside it and edit there, never in it
 
 ## Agent skills
 
+### Issue tracker
+
+An issue lives in the repo it changes: follow that child repo's `docs/agents/issue-tracker.md`. Home-Repo-only work goes to GitHub Issues on `Mindera/Alfie-Home`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels, unchanged. See `docs/agents/triage-labels.md`.
+
 ### Domain docs
 
 Multi-context: `GLOSSARY-MAP.md` at the repo root points at one `GLOSSARY.md` per context. See `docs/agents/domain.md`.
