@@ -1,11 +1,26 @@
-/Alfie-*/
+# Allowlist: everything is ignored unless it is re-included below.
+# To track something new, add a `!` line for it here.
+/*
 
-.claude/settings.local.json
-.claude/worktrees/
+!/.gitignore
+!/.ignore
+!/AGENTS.md
+!/CLAUDE.md
+!/GLOSSARY-MAP.md
+!/GLOSSARY.md
+!/README.md
+!/bootstrap.sh
 
+!/docs/
+/docs/*
+!/docs/agents/
+!/docs/adr/
+
+!/.claude/
+/.claude/*
+!/.claude/skills/
+
+# Never tracked, even inside a re-included folder.
 .env
 .env.*
-
 .DS_Store
-.idea/
-.vscode/
