@@ -1,0 +1,56 @@
+name: Update skills
+
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Update to the latest mattpocock/skills tag
+        run: .github/scripts/update-skills.sh
+
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            exit 0
+          fi
+
+          from="$(git show HEAD:.claude/skills/.mattpocock-skills | head -n 1)"
+          to="$(head -n 1 .claude/skills/.mattpocock-skills)"
+          branch="chore/skills-$to"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "$branch already exists, nothing to open"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add -A
+          git commit -m "Update mattpocock skills from $from to $to"
+          git push origin "$branch"
+
+          {
+            echo "mattpocock/skills released $to. This updates the copy in \`.claude/skills\` from $from."
+            echo
+            echo "Upstream changes: https://github.com/mattpocock/skills/compare/$from...$to"
+            echo
+            echo "Skills changed:"
+            git diff --name-only HEAD~1 -- .claude/skills | awk -F/ 'NF > 3 { print "- " $3 }' | sort -u
+            echo
+            echo "Read the diff before merging: every agent session started in Alfie-Home follows these skills."
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --head "$branch" \
+            --title "Update mattpocock skills to $to" \
+            --body-file "$RUNNER_TEMP/body.md"

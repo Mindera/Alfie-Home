@@ -10,11 +10,12 @@ SKILLS_MANIFEST="$SKILLS_DIR/.mattpocock-skills"
 
 install_deps=false
 update_skills=false
+skills_only=false
 failures=0
 
 usage() {
   cat <<EOF
-Usage: ./bootstrap.sh [--deps] [--update-skills]
+Usage: ./bootstrap.sh [--deps] [--update-skills] [--skills-only]
 
 Checks access to every repo listed in CLAUDE.md that is missing and stops if
 any is unreachable. Then clones the missing repos, downloads the mattpocock
@@ -24,6 +25,7 @@ A repo or Home file that already exists is left alone.
   --deps            also run yarn install (Alfie-BFF), pnpm install (Alfie-Web)
                     and brew bundle (Alfie-iOS)
   --update-skills   replace the copied mattpocock skills with SKILLS_TAG
+  --skills-only     replace the skills and do nothing else
 EOF
 }
 
@@ -31,6 +33,7 @@ for arg in "$@"; do
   case "$arg" in
     --deps) install_deps=true ;;
     --update-skills) update_skills=true ;;
+    --skills-only) skills_only=true; update_skills=true ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -208,6 +211,10 @@ next_steps() {
 }
 
 require git
+if [ "$skills_only" = true ]; then
+  download_skills
+  exit 0
+fi
 check_access
 clone_missing
 download_skills
