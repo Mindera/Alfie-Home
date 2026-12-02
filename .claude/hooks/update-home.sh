@@ -11,6 +11,10 @@ tell_user() {
   printf '{"systemMessage": "%s"}\n' "$1"
 }
 
+tell_user_and_reload_skills() {
+  printf '{"systemMessage": "%s", "hookSpecificOutput": {"hookEventName": "SessionStart", "reloadSkills": true}}\n' "$1"
+}
+
 before="$(git rev-parse HEAD)"
 skills_before="$(skills_tag)"
 
@@ -27,4 +31,4 @@ message="Alfie-Home updated: pulled $(git rev-list --count "$before..$after") ne
 if [ "$(skills_tag)" != "$skills_before" ]; then
   message="$message Skills moved from $skills_before to $(skills_tag)."
 fi
-tell_user "$message"
+tell_user_and_reload_skills "$message"
