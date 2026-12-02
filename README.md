@@ -67,6 +67,10 @@ Add a pointer line under `## Repos` in `CLAUDE.md`, then run `./bootstrap.sh`. N
 and `productivity` groups at the tag in `.claude/skills/.mattpocock-skills`. To move to a new tag,
 change `SKILLS_TAG` in `bootstrap.sh`, run `./bootstrap.sh --update-skills` and commit the result.
 
+A skill changed for Alfie comes off that list, so an update keeps it rather than replacing it.
+`code-review` is one: it adds an avoided-terms check against each repo's `GLOSSARY.md` and gives
+its reviewers the call path around the diff.
+
 Skills that serve one repo stay in that repo's own `.claude/skills/`.
 
 ## Git ignore
