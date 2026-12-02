@@ -15,6 +15,8 @@ Alfie-Home/
 ├── GLOSSARY-MAP.md               where each repo's glossary lives
 ├── docs/agents/                  agent docs that apply to every repo
 ├── .claude/skills/               agent skills shared by every repo
+├── .claude/settings.json         session-start hook that keeps your copy of this repo current
+├── .github/                      weekly check for a new version of the skills
 ├── bootstrap.sh                  clones the missing repos and reports readiness
 │
 ├── Alfie-iOS/                    each of these is its own git clone,
@@ -64,10 +66,23 @@ Add a pointer line under `## Repos` in `CLAUDE.md`, then run `./bootstrap.sh`. N
 ## Skills
 
 `.claude/skills/` holds the [mattpocock/skills](https://github.com/mattpocock/skills) `engineering`
-and `productivity` groups at the tag in `.claude/skills/.mattpocock-skills`. To move to a new tag,
-change `SKILLS_TAG` in `bootstrap.sh`, run `./bootstrap.sh --update-skills` and commit the result.
+and `productivity` groups at the tag in `.claude/skills/.mattpocock-skills`.
 
 Skills that serve one repo stay in that repo's own `.claude/skills/`.
+
+## Updates
+
+**A new version of the skills.** Every Monday the `Update skills` workflow looks for a newer
+mattpocock/skills tag. When it finds one, it opens a pull request that updates `.claude/skills/` and
+lists the skills that changed. Read the diff before you merge: every agent session started here
+follows these skills. To check without waiting for Monday, run the workflow from the Actions tab, or
+run `.github/scripts/update-skills.sh` locally and open the pull request yourself.
+
+**Your copy of this repo.** When you start Claude here on `main`, a session-start hook pulls this
+repo from GitHub and tells you what it pulled, so merged changes to the skills, `CLAUDE.md` and the
+shared docs reach you without a manual `git pull`. It only fast-forwards: when you have local
+commits or edits that conflict, it changes nothing and tells you to pull yourself. It does not
+update the Alfie repos inside this folder.
 
 ## Git ignore
 
