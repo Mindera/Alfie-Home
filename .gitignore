@@ -2,9 +2,11 @@
 
 .claude/settings.local.json
 .claude/worktrees/
+.codegraph/
 
 .env
 .env.*
+.envrc
 
 .DS_Store
 .idea/

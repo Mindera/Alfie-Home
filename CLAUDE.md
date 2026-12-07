@@ -18,6 +18,11 @@ Before working in a repo, read its `CLAUDE.md`, or its `README.md` where it has 
 To change a repo, create a branch worktree inside it and edit there, never in its main checkout:
 `git -C <repo> worktree add .claude/worktrees/<name> -b <branch>`.
 
+## Onboarding
+
+A teammate setting up their machine, or asking how the team works with the agent: follow
+`ONBOARDING.md`.
+
 ## Agent skills
 
 ### Issue tracker

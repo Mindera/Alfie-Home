@@ -1,0 +1,12 @@
+# Optional, for anyone signed in to more than one GitHub account (e.g. personal + Mindera).
+# Copy to .envrc, put your Mindera account and SSH config in, then run `direnv allow`.
+# Inside this folder, gh and git then act as your Mindera account, and so does every
+# agent session started here: start `claude` from a shell that has entered the folder.
+
+# gh: use the Mindera account whatever `gh auth switch` says globally.
+# The token stays in gh's keychain storage; it is only read here.
+export GH_TOKEN="$(gh auth token --user <your-mindera-github-login>)"
+
+# git over SSH: use the key registered on the Mindera account.
+# ~/.ssh/config-mindera holds a `Host github.com` entry with that IdentityFile.
+export GIT_SSH_COMMAND="ssh -F $HOME/.ssh/config-mindera"

@@ -10,19 +10,25 @@ SKILLS_MANIFEST="$SKILLS_DIR/.mattpocock-skills"
 
 install_deps=false
 update_skills=false
+index_code=false
 failures=0
+warnings=0
 
 usage() {
   cat <<EOF
-Usage: ./bootstrap.sh [--deps] [--update-skills]
+Usage: ./bootstrap.sh [--deps] [--codegraph] [--update-skills]
 
 Checks access to every repo listed in CLAUDE.md that is missing and stops if
 any is unreachable. Then clones the missing repos, downloads the mattpocock
-skills at $SKILLS_TAG from GitHub into .claude/skills, then prints a readiness report.
-A repo or Home file that already exists is left alone.
+skills at $SKILLS_TAG from GitHub into .claude/skills, then prints a readiness
+report covering the repos, the agent wiring and your tools and GitHub access.
+A repo or Home file that already exists is left alone. ONBOARDING.md walks a
+new team member through everything around this script.
 
   --deps            also run yarn install (Alfie-BFF), pnpm install (Alfie-Web)
                     and brew bundle (Alfie-iOS)
+  --codegraph       also build a CodeGraph index in each repo that has none
+                    (needs the codegraph CLI, see ONBOARDING.md)
   --update-skills   replace the copied mattpocock skills with SKILLS_TAG
 EOF
 }
@@ -31,6 +37,7 @@ for arg in "$@"; do
   case "$arg" in
     --deps) install_deps=true ;;
     --update-skills) update_skills=true ;;
+    --codegraph) index_code=true ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -50,6 +57,7 @@ require() {
 
 pass() { echo "  PASS  $1"; }
 fail() { echo "  FAIL  $1"; failures=$((failures + 1)); }
+warn() { echo "  WARN  $1"; warnings=$((warnings + 1)); }
 
 can_reach() {
   git ls-remote --exit-code "$1" HEAD >/dev/null 2>&1
@@ -151,6 +159,69 @@ run_installs() {
   fi
 }
 
+index_repos() {
+  echo "CodeGraph"
+  require codegraph
+  while read -r path _; do
+    if [ -d "$HOME_DIR/$path/.codegraph" ]; then
+      echo "  exists   $path"
+    else
+      echo "  indexing $path"
+      (cd "$HOME_DIR/$path" && codegraph init --yes --local-only >/dev/null </dev/null)
+    fi
+  done < <(pointers)
+}
+
+# owner/name from git@github.com:owner/name.git or https://github.com/owner/name.git
+slug() {
+  echo "$1" | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##'
+}
+
+check_tools() {
+  echo "Tools and GitHub access"
+  if ! command -v gh >/dev/null 2>&1; then
+    fail "gh is not installed (brew install gh); the agent files issues and PRs with it"
+  elif ! gh api user --jq .login >/dev/null 2>&1; then
+    fail "gh is not signed in: gh auth login"
+  else
+    local login
+    login="$(gh api user --jq .login)"
+    pass "gh signed in as $login"
+    while read -r path remote; do
+      local repo push
+      repo="$(slug "$remote")"
+      if ! push="$(gh api "repos/$repo" --jq .permissions.push 2>/dev/null </dev/null)"; then
+        fail "gh account $login cannot see $repo: ask for access, or switch to your Mindera account (ONBOARDING.md, step 2)"
+      elif [ "$push" = true ]; then
+        pass "gh account $login can push to $repo"
+      else
+        warn "gh account $login can read $repo but not push: ask for write access before opening PRs"
+      fi
+    done < <(pointers)
+  fi
+
+  if command -v claude >/dev/null 2>&1; then
+    pass "claude $(claude --version 2>/dev/null | head -n 1)"
+  else
+    warn "claude CLI not on PATH (fine if you use the desktop or IDE app)"
+  fi
+
+  if command -v codegraph >/dev/null 2>&1; then
+    pass "codegraph $(codegraph --version 2>/dev/null | head -n 1)"
+    local unindexed=""
+    while read -r path _; do
+      [ -d "$HOME_DIR/$path/.codegraph" ] || unindexed="$unindexed $path"
+    done < <(pointers)
+    if [ -z "$unindexed" ]; then
+      pass "every repo has a CodeGraph index"
+    else
+      warn "no CodeGraph index in:$unindexed (./bootstrap.sh --codegraph)"
+    fi
+  else
+    warn "codegraph not installed: the agent falls back to grep (ONBOARDING.md, step 3)"
+  fi
+}
+
 report() {
   echo "Readiness"
   local count=0
@@ -179,6 +250,14 @@ report() {
     fi
   done < <(map_paths)
 
+  for f in .mcp.json .claude/settings.json ONBOARDING.md; do
+    if [ -f "$HOME_DIR/$f" ]; then
+      pass "$f"
+    else
+      fail "$f is missing"
+    fi
+  done
+
   if [ -f "$HOME_DIR/docs/agents/domain.md" ]; then
     pass "docs/agents/domain.md"
   else
@@ -203,8 +282,9 @@ report() {
 next_steps() {
   echo "Not done by this script"
   [ "$install_deps" = true ] || echo "  - dependency installs: ./bootstrap.sh --deps"
+  echo "  - sign in to Figma and Atlassian: run /mcp inside Claude Code"
   echo "  - secrets and local config: see each repo's setup docs (e.g. git secret reveal in Alfie-iOS)"
-  echo "Start working: cd \"$HOME_DIR\" && claude"
+  echo "Start working: cd \"$HOME_DIR\" && claude, then ask it to \"walk me through ONBOARDING.md\""
 }
 
 require git
@@ -212,11 +292,17 @@ check_access
 clone_missing
 download_skills
 [ "$install_deps" = false ] || run_installs
+[ "$index_code" = false ] || index_repos
 report
+check_tools
 next_steps
 
 if [ "$failures" -gt 0 ]; then
-  echo "NOT READY: $failures check(s) failed"
+  echo "NOT READY: $failures check(s) failed, $warnings warning(s)"
   exit 1
 fi
-echo "READY"
+if [ "$warnings" -gt 0 ]; then
+  echo "READY with $warnings warning(s)"
+else
+  echo "READY"
+fi
