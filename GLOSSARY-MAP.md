@@ -12,4 +12,4 @@
 - **iOS app → BFF** and **Android app → BFF**: the apps read catalogue, cart and checkout data through the BFF's GraphQL API
 - **Web → BFF**: the web front end reads the same data through the BFF's GraphQL API
 - A term lives in the context that owns the thing it names; the other contexts reuse it rather than redefine it
-- A term that no single context owns goes in a `GLOSSARY.md` at this repo's root, created when the first such term is resolved
+- A term that no single context owns goes in the [root glossary](./GLOSSARY.md): today the Customers and Cart terms
