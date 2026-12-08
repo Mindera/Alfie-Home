@@ -20,17 +20,24 @@ The whole board:
 gh api graphql -f owner=OWNER -f repo=REPO -F number=N -f query='
 query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$repo){
   discussion(number:$number){
-    id title body url closed
+    id title body url closed author{login}
     comments(first:100){pageInfo{hasNextPage endCursor} nodes{
       id url body createdAt author{login} authorAssociation
-      reactions(content:THUMBS_UP){totalCount}
-      replies(first:100){nodes{body createdAt author{login} authorAssociation}}
+      reactions(first:100,content:THUMBS_UP){nodes{createdAt user{login}}}
+      replies(first:100){pageInfo{hasNextPage endCursor} nodes{body createdAt author{login} authorAssociation}}
     }}
   }
 }}'
 ```
 
-When `hasNextPage` is true, repeat with `comments(first:100, after:"<endCursor>")` until every comment is read.
+When a `hasNextPage` is true, repeat with `after:"<endCursor>"` on that `comments` or `replies` until everything is read.
+
+Team check for a 👍: the reactor is team when they are a member of the owning org or hold more than read on the repo.
+
+```sh
+gh api orgs/OWNER/members/LOGIN --silent && echo team
+gh api repos/OWNER/REPO/collaborators/LOGIN/permission --jq .role_name   # team unless "read"
+```
 
 ## Write
 
@@ -45,7 +52,7 @@ mutation($repositoryId:ID!,$categoryId:ID!,$title:String!,$body:String!){
 }'
 ```
 
-Label it. Create the label once per repo with `gh label create grilling -R OWNER/REPO --description "Async grilling session"`, read its id with `gh api repos/OWNER/REPO/labels/grilling --jq .node_id`, then:
+Label it. Make sure the label exists with `gh label create grilling -R OWNER/REPO --description "Async grilling session" --force`, read its id with `gh api repos/OWNER/REPO/labels/grilling --jq .node_id`, then:
 
 ```sh
 gh api graphql -f id=DISCUSSION_ID -f label=LABEL_ID -f query='
