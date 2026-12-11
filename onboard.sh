@@ -413,7 +413,7 @@ banner "Alfie onboarding"
 stage "Request access"
 say "Ask your Alfie lead for these now: everything after GitHub waits on them."
 request="Hi! I'm joining Alfie. Could you give me access to:
-- GitHub: the Mindera org, with write access to Alfie-Home, Alfie-iOS, Alfie-Android, Alfie-BFF, Alfie-Web and Alfie-Mobile-Design-Tokens
+- GitHub: the Mindera org, with write access to Alfie-Home, Alfie-iOS, Alfie-Android, Alfie-BFF, Alfie-Web, Alfie-Mobile-Design-Tokens and Alfie-match
 - Atlassian (mindera.atlassian.net): Jira projects ALFMOB and AF
 - Figma: the Alfie Mobile design files
 - An account for the coding agent I'll use (which ones does Mindera provide?)

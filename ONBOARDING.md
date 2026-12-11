@@ -54,7 +54,7 @@ three most recently updated `ALFMOB` tickets and starts the `grill-with-docs` sk
 | Agent docs | `docs/agents/` | Where issues go (Jira and GitHub), the triage labels, the domain docs |
 | Glossaries | `GLOSSARY-MAP.md` | One `GLOSSARY.md` per repo: the words the team uses |
 | Tool servers | `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json` | Figma and Atlassian (Jira), in each agent's format; no credentials |
-| Claude Code extras | `.claude/settings.json`, `.claude/skills` | Pre-approved read-only commands; a link to `.agents/skills` |
+| Claude Code extras | `CLAUDE.md`, `.claude/skills`, `.claude/settings.json` | Links to `AGENTS.md` and `.agents/skills`; pre-approved read-only commands |
 
 How each agent opens here, signs in to the tool servers and runs a skill. Most of the flow's skills
 (`grill-with-docs`, `to-spec`, `implement`, `wayfinder`, …) only run when you start them yourself;

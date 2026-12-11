@@ -1,12 +1,42 @@
-/Alfie-*/
+# Allowlist: everything is ignored unless it is re-included below.
+# To track something new, add a `!` line for it here.
+/*
 
-.claude/settings.local.json
-.claude/worktrees/
+!/.gitignore
+!/.ignore
+!/.mcp.json
+!/AGENTS.md
+!/CLAUDE.md
+!/GLOSSARY-MAP.md
+!/GLOSSARY.md
+!/ONBOARDING.md
+!/README.md
+!/bootstrap.sh
+!/onboard.sh
 
+!/docs/
+/docs/*
+!/docs/agents/
+!/docs/adr/
+
+!/.agents/
+
+# Of each agent's own folder, only the shared files.
+!/.claude/
+/.claude/*
+!/.claude/skills
+!/.claude/settings.json
+!/.cursor/
+/.cursor/*
+!/.cursor/mcp.json
+!/.codex/
+/.codex/*
+!/.codex/config.toml
+!/.gemini/
+/.gemini/*
+!/.gemini/settings.json
+
+# Never tracked, even inside a re-included folder.
 .env
 .env.*
-.envrc
-
 .DS_Store
-.idea/
-.vscode/

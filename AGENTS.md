@@ -10,6 +10,7 @@ clone inside this folder, ignored by this repo's git.
 - Alfie-BFF (NestJS GraphQL backend-for-frontend the apps call): `./Alfie-BFF`. Clone from `git@github.com:Mindera/Alfie-BFF.git` if missing.
 - Alfie-Web (Next.js web front-end accelerator): `./Alfie-Web`. Clone from `git@github.com:Mindera/Alfie-Web.git` if missing.
 - Alfie-Mobile-Design-Tokens (design tokens exported from Figma, consumed by every front end): `./Alfie-Mobile-Design-Tokens`. Clone from `git@github.com:Mindera/Alfie-Mobile-Design-Tokens.git` if missing.
+- Alfie-match (iOS code signing files in fastlane match storage, used to sign and deliver Alfie-iOS, not application code): `./Alfie-match`. Clone from `git@github.com:Mindera/Alfie-match.git` if missing.
 
 `./bootstrap.sh` clones every repo in this list that is missing.
 

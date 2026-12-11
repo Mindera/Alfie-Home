@@ -25,6 +25,7 @@ hand, and the team's flow.
 Alfie-Home/
 ├── ONBOARDING.md                 the setup guide for a new team member
 ├── AGENTS.md                     what every agent reads first: the repo list and the working rules
+├── CLAUDE.md                     symlink to AGENTS.md, for Claude Code
 ├── GLOSSARY-MAP.md               where each repo's glossary lives
 ├── docs/agents/                  agent docs that apply to every repo
 ├── .agents/skills/               agent skills shared by every repo
@@ -41,7 +42,8 @@ Alfie-Home/
 ├── Alfie-Android/                ignored by this repo
 ├── Alfie-BFF/
 ├── Alfie-Web/
-└── Alfie-Mobile-Design-Tokens/
+├── Alfie-Mobile-Design-Tokens/
+└── Alfie-match/
 ```
 
 This repo holds only what the Alfie repos have in common. Each Alfie repo keeps its own `AGENTS.md`,
@@ -80,7 +82,7 @@ change to the shared setup: the repo list, the skills or the shared docs.
 ## Add a repo
 
 Add a pointer line under `## Repos` in `AGENTS.md`, then run `./bootstrap.sh`. Name the folder
-`Alfie-<something>` so the ignore rule below covers it.
+`Alfie-<something>` so the `.ignore` rule below keeps it searchable.
 
 ## Skills
 
@@ -116,16 +118,21 @@ that repo.
 
 ## Git ignore
 
-The recommended `.gitignore` is the one committed here:
+This repo is public, so `.gitignore` is an allowlist: its first rule, `/*`, ignores everything in
+this folder, and the `!` lines after it re-include the few things the repo tracks. A new file or
+folder is never picked up by accident. To track one, add a `!` line for it.
 
 | Entry | Why |
 |---|---|
-| `/Alfie-*/` | The Alfie repos are separate clones with their own history. Without this line, git would try to track them as part of this repo. |
-| `.claude/settings.local.json` | Your personal Claude Code settings and permissions. |
-| `.claude/worktrees/` | Branch worktrees: the ones Claude Code creates with `--worktree`, and the ones the worktree rule in `AGENTS.md` creates inside each repo. |
-| `.env`, `.env.*`, `.envrc` | This repo is public and holds no secrets. Keep it that way. |
-| `.DS_Store`, `.idea/`, `.vscode/` | Operating system and editor files. |
+| `/*` | Ignores everything at the root: the Alfie repos (separate clones with their own history), editor folders and anything you keep here for yourself. |
+| `!/AGENTS.md`, `!/CLAUDE.md`, `!/ONBOARDING.md`, `!/README.md`, `!/GLOSSARY-MAP.md`, `!/GLOSSARY.md`, `!/bootstrap.sh`, `!/onboard.sh`, `!/.mcp.json`, `!/.gitignore`, `!/.ignore` | The root files this repo tracks. |
+| `!/docs/`, `/docs/*`, `!/docs/agents/`, `!/docs/adr/` | Of `docs/`, only `docs/agents/` and `docs/adr/` are tracked. |
+| `!/.agents/` | The shared skills, read by every agent. |
+| `!/.claude/`, `/.claude/*`, `!/.claude/skills`, `!/.claude/settings.json` | Of `.claude/`, only the skills link and the shared settings are tracked. Your own settings and worktrees stay local. `.claude/skills` has no trailing slash: it is a symlink, which git treats as a file. |
+| `!/.cursor/mcp.json`, `!/.codex/config.toml`, `!/.gemini/settings.json` (each with its folder lines) | Of each agent's own folder, only its tool-server file is tracked. |
+| `.env`, `.env.*`, `.DS_Store` | Never tracked, even inside a tracked folder. This repo holds no secrets. |
 
 `.ignore` is the counterpart for search. Search tools skip whatever git ignores, so on their own
-they would never look inside the Alfie repos. The `!/Alfie-*/` line in `.ignore` brings those
-folders back into search results; each repo's own `.gitignore` still applies inside it.
+they would never look inside the Alfie repos or your local docs. The `!/Alfie-*/` and `!/docs/*`
+lines in `.ignore` bring those back into search results; each repo's own `.gitignore` still applies
+inside it.
