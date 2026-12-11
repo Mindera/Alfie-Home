@@ -1,0 +1,6 @@
+# Codex reads this only once the folder is trusted. Keep the servers in step with .mcp.json.
+[mcp_servers.figma]
+url = "https://mcp.figma.com/mcp"
+
+[mcp_servers.atlassian]
+url = "https://mcp.atlassian.com/v2/mcp"

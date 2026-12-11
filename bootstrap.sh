@@ -5,12 +5,13 @@ HOME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_REPO="https://github.com/mattpocock/skills.git"
 SKILLS_TAG="v1.3.2"
 SKILL_GROUPS="engineering productivity"
-SKILLS_DIR="$HOME_DIR/.claude/skills"
+SKILLS_DIR="$HOME_DIR/.agents/skills"
 SKILLS_MANIFEST="$SKILLS_DIR/.mattpocock-skills"
 
 install_deps=false
 update_skills=false
 failures=0
+warnings=0
 
 usage() {
   cat <<EOF
@@ -18,8 +19,10 @@ Usage: ./bootstrap.sh [--deps] [--update-skills]
 
 Checks access to every repo listed in AGENTS.md that is missing and stops if
 any is unreachable. Then clones the missing repos, downloads the mattpocock
-skills at $SKILLS_TAG from GitHub into .claude/skills, then prints a readiness report.
-A repo or Home file that already exists is left alone.
+skills at $SKILLS_TAG from GitHub into .agents/skills, then prints a readiness
+report covering the repos, the agent wiring and your tools and GitHub access.
+A repo or Home file that already exists is left alone. ONBOARDING.md walks a
+new team member through everything around this script.
 
   --deps            also run yarn install (Alfie-BFF), pnpm install (Alfie-Web)
                     and brew bundle (Alfie-iOS)
@@ -50,6 +53,7 @@ require() {
 
 pass() { echo "  PASS  $1"; }
 fail() { echo "  FAIL  $1"; failures=$((failures + 1)); }
+warn() { echo "  WARN  $1"; warnings=$((warnings + 1)); }
 
 can_reach() {
   git ls-remote --exit-code "$1" HEAD >/dev/null 2>&1
@@ -123,7 +127,7 @@ download_skills() {
       local name
       name="$(basename "$skill")"
       if [ -e "$SKILLS_DIR/$name" ]; then
-        echo "  kept     $name (already in .claude/skills)"
+        echo "  kept     $name (already in .agents/skills)"
         continue
       fi
       cp -R "$skill" "$SKILLS_DIR/$name"
@@ -151,6 +155,67 @@ run_installs() {
   fi
 }
 
+# Every agent's tool-server file names each server in .mcp.json.
+check_servers() {
+  local servers f name missing
+  servers="$(sed -nE 's/^    "([a-z-]+)": \{$/\1/p' "$HOME_DIR/.mcp.json" 2>/dev/null)"
+  if [ -z "$servers" ]; then
+    fail ".mcp.json is missing or names no tool servers"
+    return
+  fi
+  for f in .mcp.json .cursor/mcp.json .codex/config.toml .gemini/settings.json; do
+    missing=""
+    for name in $servers; do
+      grep -qE "(\"$name\"|mcp_servers\.$name\])" "$HOME_DIR/$f" 2>/dev/null || missing="$missing $name"
+    done
+    if [ -z "$missing" ]; then
+      pass "$f names the tool servers: $(echo $servers)"
+    else
+      fail "$f is missing tool server(s):$missing"
+    fi
+  done
+}
+
+# owner/name from git@github.com:owner/name.git or https://github.com/owner/name.git
+slug() {
+  echo "$1" | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##'
+}
+
+check_tools() {
+  echo "Tools and GitHub access"
+  if ! command -v gh >/dev/null 2>&1; then
+    fail "gh is not installed (brew install gh); the agent files issues and PRs with it"
+  elif ! gh api user --jq .login >/dev/null 2>&1; then
+    fail "gh is not signed in: gh auth login"
+  else
+    local login
+    login="$(gh api user --jq .login)"
+    pass "gh signed in as $login"
+    while read -r path remote; do
+      local repo push
+      repo="$(slug "$remote")"
+      if ! push="$(gh api "repos/$repo" --jq .permissions.push 2>/dev/null </dev/null)"; then
+        fail "gh account $login cannot see $repo: ask for access, or sign gh in with your account in the Mindera org (ONBOARDING.md, Set Up)"
+      elif [ "$push" = true ]; then
+        pass "gh account $login can push to $repo"
+      else
+        warn "gh account $login can read $repo but not push: ask for write access before opening PRs"
+      fi
+    done < <(pointers)
+  fi
+
+  local agents=""
+  for cli in claude codex copilot gemini; do
+    command -v "$cli" >/dev/null 2>&1 && agents="$agents $cli"
+  done
+  [ -d /Applications/Cursor.app ] && agents="$agents cursor"
+  if [ -n "$agents" ]; then
+    pass "coding agent(s) installed:$agents"
+  else
+    warn "no coding agent found (claude, codex, copilot, gemini or Cursor): onboard.sh installs one"
+  fi
+}
+
 report() {
   echo "Readiness"
   local count=0
@@ -163,10 +228,10 @@ report() {
     else
       fail "$path: expected origin $remote, found '${actual:-nothing}'"
     fi
-    if [ -f "$HOME_DIR/$path/CLAUDE.md" ] || [ -f "$HOME_DIR/$path/README.md" ]; then
-      pass "$path has a CLAUDE.md or README.md to read first"
+    if [ -f "$HOME_DIR/$path/AGENTS.md" ] || [ -f "$HOME_DIR/$path/README.md" ]; then
+      pass "$path has an AGENTS.md or README.md to read first"
     else
-      fail "$path has neither CLAUDE.md nor README.md"
+      fail "$path has neither AGENTS.md nor README.md"
     fi
   done < <(pointers)
   [ "$count" -gt 0 ] || fail "AGENTS.md lists no repos"
@@ -178,6 +243,22 @@ report() {
       fail "glossary $path is in GLOSSARY-MAP.md but missing"
     fi
   done < <(map_paths)
+
+  for f in ONBOARDING.md .claude/settings.json; do
+    if [ -f "$HOME_DIR/$f" ]; then
+      pass "$f"
+    else
+      fail "$f is missing"
+    fi
+  done
+
+  if [ "$(readlink "$HOME_DIR/.claude/skills")" = "../.agents/skills" ]; then
+    pass ".claude/skills links to .agents/skills (Claude Code)"
+  else
+    fail ".claude/skills must be a symlink to ../.agents/skills: ln -s ../.agents/skills .claude/skills"
+  fi
+
+  check_servers
 
   if [ -f "$HOME_DIR/docs/agents/domain.md" ]; then
     pass "docs/agents/domain.md"
@@ -203,8 +284,9 @@ report() {
 next_steps() {
   echo "Not done by this script"
   [ "$install_deps" = true ] || echo "  - dependency installs: ./bootstrap.sh --deps"
+  echo "  - sign in to Figma and Atlassian from your coding agent (ONBOARDING.md)"
   echo "  - secrets and local config: see each repo's setup docs (e.g. git secret reveal in Alfie-iOS)"
-  echo "Start working: cd \"$HOME_DIR\" && claude"
+  echo "Start working: open your coding agent in $HOME_DIR and ask it to \"walk me through ONBOARDING.md\""
 }
 
 require git
@@ -213,10 +295,15 @@ clone_missing
 download_skills
 [ "$install_deps" = false ] || run_installs
 report
+check_tools
 next_steps
 
 if [ "$failures" -gt 0 ]; then
-  echo "NOT READY: $failures check(s) failed"
+  echo "NOT READY: $failures check(s) failed, $warnings warning(s)"
   exit 1
 fi
-echo "READY"
+if [ "$warnings" -gt 0 ]; then
+  echo "READY with $warnings warning(s)"
+else
+  echo "READY"
+fi

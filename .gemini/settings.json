@@ -1,0 +1,13 @@
+{
+  "context": {
+    "fileName": ["AGENTS.md"]
+  },
+  "mcpServers": {
+    "figma": {
+      "httpUrl": "https://mcp.figma.com/mcp"
+    },
+    "atlassian": {
+      "httpUrl": "https://mcp.atlassian.com/v2/mcp"
+    }
+  }
+}
