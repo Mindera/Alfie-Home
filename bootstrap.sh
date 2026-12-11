@@ -16,7 +16,7 @@ usage() {
   cat <<EOF
 Usage: ./bootstrap.sh [--deps] [--update-skills]
 
-Checks access to every repo listed in CLAUDE.md that is missing and stops if
+Checks access to every repo listed in AGENTS.md that is missing and stops if
 any is unreachable. Then clones the missing repos, downloads the mattpocock
 skills at $SKILLS_TAG from GitHub into .claude/skills, then prints a readiness report.
 A repo or Home file that already exists is left alone.
@@ -37,7 +37,7 @@ for arg in "$@"; do
 done
 
 pointers() {
-  sed -nE 's/^- .+: `\.\/([^`]+)`\. Clone from `([^`]+)` if missing\.$/\1 \2/p' "$HOME_DIR/CLAUDE.md"
+  sed -nE 's/^- .+: `\.\/([^`]+)`\. Clone from `([^`]+)` if missing\.$/\1 \2/p' "$HOME_DIR/AGENTS.md"
 }
 
 map_paths() {
@@ -169,7 +169,7 @@ report() {
       fail "$path has neither CLAUDE.md nor README.md"
     fi
   done < <(pointers)
-  [ "$count" -gt 0 ] || fail "CLAUDE.md lists no repos"
+  [ "$count" -gt 0 ] || fail "AGENTS.md lists no repos"
 
   while read -r path; do
     if [ -f "$HOME_DIR/$path" ]; then
