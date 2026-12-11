@@ -29,7 +29,6 @@ Alfie-Home/
 ├── .claude/skills/               agent skills shared by every repo
 ├── .claude/settings.json         shared agent settings: pre-approved read-only commands
 ├── .mcp.json                     shared tool servers: Figma and Atlassian (Jira)
-├── .envrc.example                optional: pin gh and git to your Mindera GitHub account
 ├── onboard.sh                    the interactive setup wizard for a new team member
 ├── bootstrap.sh                  clones the missing repos and reports readiness
 │
@@ -54,8 +53,7 @@ git clone git@github.com:Mindera/Alfie-Home.git ~/Workspace/Alfie-Home
 `bootstrap.sh` checks your access to each Alfie repo, clones the ones that are missing into this
 folder and prints a readiness report: the repos, the agent wiring, your tools and whether your `gh`
 account can push to each repo. It never touches a repo that is already cloned, so it is safe to
-re-run. Add `--deps` to also install each repo's dependencies, and `--codegraph` to build a
-CodeGraph index in each repo.
+re-run. Add `--deps` to also install each repo's dependencies.
 
 Secrets, local config and the sign-ins to Figma and Atlassian are not set up for you:
 [`ONBOARDING.md`](ONBOARDING.md) covers them.
@@ -95,7 +93,7 @@ Atlassian for Jira. They hold no credentials; each person signs in through `/mcp
 only when the whole team needs it; a personal one goes in your user settings.
 
 `.claude/settings.json` turns those servers on and pre-approves read-only commands (`git log`,
-`gh issue view`, `codegraph explore`, …). Personal permissions go in `.claude/settings.local.json`,
+`gh issue view`, …). Personal permissions go in `.claude/settings.local.json`,
 which git ignores. A repo's own `.claude/settings.json` applies only to a session started inside
 that repo.
 
@@ -108,7 +106,6 @@ The recommended `.gitignore` is the one committed here:
 | `/Alfie-*/` | The Alfie repos are separate clones with their own history. Without this line, git would try to track them as part of this repo. |
 | `.claude/settings.local.json` | Your personal Claude Code settings and permissions. |
 | `.claude/worktrees/` | Worktrees Claude Code creates when a session is started here with `--worktree`. |
-| `.codegraph/` | A CodeGraph index, if someone builds one at this root. `bootstrap.sh --codegraph` indexes each Alfie repo with `--local-only`, which keeps the index out of that repo's git. |
 | `.env`, `.env.*`, `.envrc` | This repo is public and holds no secrets. Keep it that way. |
 | `.DS_Store`, `.idea/`, `.vscode/` | Operating system and editor files. |
 

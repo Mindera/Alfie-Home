@@ -10,13 +10,12 @@ SKILLS_MANIFEST="$SKILLS_DIR/.mattpocock-skills"
 
 install_deps=false
 update_skills=false
-index_code=false
 failures=0
 warnings=0
 
 usage() {
   cat <<EOF
-Usage: ./bootstrap.sh [--deps] [--codegraph] [--update-skills]
+Usage: ./bootstrap.sh [--deps] [--update-skills]
 
 Checks access to every repo listed in CLAUDE.md that is missing and stops if
 any is unreachable. Then clones the missing repos, downloads the mattpocock
@@ -27,8 +26,6 @@ new team member through everything around this script.
 
   --deps            also run yarn install (Alfie-BFF), pnpm install (Alfie-Web)
                     and brew bundle (Alfie-iOS)
-  --codegraph       also build a CodeGraph index in each repo that has none
-                    (needs the codegraph CLI, see ONBOARDING.md)
   --update-skills   replace the copied mattpocock skills with SKILLS_TAG
 EOF
 }
@@ -37,7 +34,6 @@ for arg in "$@"; do
   case "$arg" in
     --deps) install_deps=true ;;
     --update-skills) update_skills=true ;;
-    --codegraph) index_code=true ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -159,19 +155,6 @@ run_installs() {
   fi
 }
 
-index_repos() {
-  echo "CodeGraph"
-  require codegraph
-  while read -r path _; do
-    if [ -d "$HOME_DIR/$path/.codegraph" ]; then
-      echo "  exists   $path"
-    else
-      echo "  indexing $path"
-      (cd "$HOME_DIR/$path" && codegraph init --yes --local-only >/dev/null </dev/null)
-    fi
-  done < <(pointers)
-}
-
 # owner/name from git@github.com:owner/name.git or https://github.com/owner/name.git
 slug() {
   echo "$1" | sed -E 's#^(git@github\.com:|https://github\.com/)##; s#\.git$##'
@@ -191,7 +174,7 @@ check_tools() {
       local repo push
       repo="$(slug "$remote")"
       if ! push="$(gh api "repos/$repo" --jq .permissions.push 2>/dev/null </dev/null)"; then
-        fail "gh account $login cannot see $repo: ask for access, or switch to your Mindera account (ONBOARDING.md, step 2)"
+        fail "gh account $login cannot see $repo: ask for access, or sign gh in with your account in the Mindera org (ONBOARDING.md, step 2)"
       elif [ "$push" = true ]; then
         pass "gh account $login can push to $repo"
       else
@@ -204,21 +187,6 @@ check_tools() {
     pass "claude $(claude --version 2>/dev/null | head -n 1)"
   else
     warn "claude CLI not on PATH (fine if you use the desktop or IDE app)"
-  fi
-
-  if command -v codegraph >/dev/null 2>&1; then
-    pass "codegraph $(codegraph --version 2>/dev/null | head -n 1)"
-    local unindexed=""
-    while read -r path _; do
-      [ -d "$HOME_DIR/$path/.codegraph" ] || unindexed="$unindexed $path"
-    done < <(pointers)
-    if [ -z "$unindexed" ]; then
-      pass "every repo has a CodeGraph index"
-    else
-      warn "no CodeGraph index in:$unindexed (./bootstrap.sh --codegraph)"
-    fi
-  else
-    warn "codegraph not installed: the agent falls back to grep (ONBOARDING.md, step 3)"
   fi
 }
 
@@ -292,7 +260,6 @@ check_access
 clone_missing
 download_skills
 [ "$install_deps" = false ] || run_installs
-[ "$index_code" = false ] || index_repos
 report
 check_tools
 next_steps

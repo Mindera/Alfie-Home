@@ -33,18 +33,14 @@ each one.
 
 **Done when** every check in the table passes.
 
-### 2. Git: tools, SSH and the clone
+### 2. Git: tools, sign-in and the clone
 
 1. Install the tools: `brew install git gh`.
-2. Add an SSH key to your Mindera GitHub account
-   ([guide](https://docs.github.com/en/authentication/connecting-to-github-with-ssh)). If the org
-   enforces SSO, authorize the key for `Mindera` on the key's settings page.
-3. Sign `gh` in with the same account: `gh auth login` (GitHub.com, SSH). The agent files issues
-   and opens PRs through `gh`, so it acts as whichever account `gh` uses.
-4. **Two GitHub accounts on this machine** (personal and Mindera)? Copy `.envrc.example` to `.envrc`
-   once the repo is cloned, fill in your Mindera login and run `direnv allow` (`brew install direnv`
-   first). Inside this folder, `gh`, `git` and the agent then act as your Mindera account.
-5. Clone and bootstrap:
+2. Sign `gh` in with your GitHub account that is in the Mindera org: `gh auth login` (GitHub.com,
+   SSH), and let it create an SSH key and upload it. The agent files issues and opens PRs through
+   `gh`, and git pulls and pushes with that key. If the org enforces SSO, authorize the key for
+   `Mindera` on GitHub's SSH keys page.
+3. Clone and bootstrap:
 
    ```bash
    git clone git@github.com:Mindera/Alfie-Home.git ~/Workspace/Alfie-Home
@@ -55,14 +51,12 @@ each one.
    copies the team's skills in and prints a readiness report, including whether your `gh` account
    can push to each repo. It is safe to re-run at any time.
 
-**Done when** `ssh -T git@github.com` greets your Mindera login and `bootstrap.sh` ends on `READY`
-or `READY with N warning(s)`, where every warning is about `claude` or `codegraph` (step 3 fixes
-those).
+**Done when** `ssh -T git@github.com` greets your GitHub login and `bootstrap.sh` ends on `READY`,
+or on `READY with 1 warning(s)` where that warning is the missing `claude` CLI (step 3 installs it).
 
 ### 3. AI wiring
 
-Most of the wiring arrives with the clone. You install the agent, sign in to two services and build
-a code index.
+Most of the wiring arrives with the clone. You install the agent and sign in to two services.
 
 **What the clone already gives you**
 
@@ -88,22 +82,14 @@ a code index.
 3. Run `/mcp`, pick `figma` and then `atlassian`, and sign in to each in the browser. Already have
    the Figma or Atlassian connector on your claude.ai account? Keep one of the two: disable the
    project server in `/mcp`, or the agent sees every tool twice.
-4. Install CodeGraph, the code index the agent searches before it reads files:
-
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh
-   codegraph install --target=claude --yes    # in a new terminal: wires it into Claude Code
-   ~/Workspace/Alfie-Home/bootstrap.sh --codegraph   # indexes every repo
-   ```
-
-5. Leave the `mattpocock-skills` plugin uninstalled at user scope. The Home Repo carries the same
+4. Leave the `mattpocock-skills` plugin uninstalled at user scope. The Home Repo carries the same
    skills, pinned, and the plugin would list each one twice. The plugin is only for a session
    started inside one repo (each repo's README says how).
 
 **Done when** `bootstrap.sh` prints a bare `READY`, and in a session started in the Home Repo:
 
 - typing `/` lists `grill-with-docs`, `wayfinder` and `code-review`;
-- `/mcp` shows `figma`, `atlassian` and `codegraph` connected;
+- `/mcp` shows `figma` and `atlassian` connected;
 - "list the three most recently updated ALFMOB tickets" comes back with them.
 
 ### 4. Each repo's own setup

@@ -206,8 +206,6 @@ finish() {
 
 HOME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOME_REPO_SSH="git@github.com:Mindera/Alfie-Home.git"
-MINDERA_KEY="$HOME/.ssh/id_ed25519_mindera"
-MINDERA_SSH_CONFIG="$HOME/.ssh/config-mindera"
 NVM_VERSION="v0.40.3"
 MCP_LIST=""
 
@@ -247,60 +245,15 @@ has() { command -v "$1" >/dev/null 2>&1; }
 
 gh_login() { gh api user --jq .login 2>/dev/null; }
 
-gh_knows_mindera() { env -u GH_TOKEN gh auth token --user "$MINDERA_LOGIN" >/dev/null 2>&1; }
+gh_signed_in() { [[ -n "$(gh_login)" ]]; }
 
-gh_acts_as_mindera() { [[ "$(gh_login)" == "$MINDERA_LOGIN" ]]; }
-
-# Login GitHub greets the current SSH setup with, or nothing.
+# Login GitHub greets this machine's SSH key with, or nothing.
 ssh_login() {
-  # shellcheck disable=SC2086 # GIT_SSH_COMMAND is a command line, split on purpose
-  { ${GIT_SSH_COMMAND:-ssh} -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 git@github.com 2>&1 || true; } |
+  { ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 git@github.com 2>&1 || true; } |
     sed -n 's/^Hi \([^!]*\)!.*/\1/p'
 }
 
-ssh_as_mindera() { [[ "$(ssh_login)" == "$MINDERA_LOGIN" ]]; }
-
-# Load the folder's .envrc into this run, as direnv does in a shell.
-load_envrc() {
-  [[ -f "$HOME_DIR/.envrc" ]] || return 0
-  set +u
-  # shellcheck disable=SC1091
-  . "$HOME_DIR/.envrc"
-  set -u
-}
-
-# envrc_line "export KEY=..." adds the line to .envrc unless KEY is set there.
-envrc_line() {
-  local key="${1#export }"; key="${key%%=*}"
-  if [[ -f "$HOME_DIR/.envrc" ]] && grep -q "^export ${key}=" "$HOME_DIR/.envrc"; then return 0; fi
-  [[ -f "$HOME_DIR/.envrc" ]] || printf '# Pins gh and git to the Mindera GitHub account inside this folder (written by onboard.sh).\n' > "$HOME_DIR/.envrc"
-  printf '%s\n' "$1" >> "$HOME_DIR/.envrc"
-  ok "added $key to .envrc"
-}
-
-direnv_hooked() {
-  local rc="$HOME/.zshrc"; [[ "${SHELL:-}" == */bash ]] && rc="$HOME/.bash_profile"
-  [[ -f "$rc" ]] && grep -q 'direnv hook' "$rc"
-}
-
-# Make sure the shell loads .envrc on entering this folder.
-setup_direnv() {
-  if ! has direnv; then
-    step "Installing direnv, which loads .envrc when you cd into this folder."
-    brew install direnv || true
-  fi
-  if ! direnv_hooked; then
-    local shell_name="zsh" rc="$HOME/.zshrc"
-    [[ "${SHELL:-}" == */bash ]] && shell_name="bash" && rc="$HOME/.bash_profile"
-    if confirm "Add the direnv hook to $rc?"; then
-      printf '\neval "$(direnv hook %s)"\n' "$shell_name" >> "$rc"
-      ok "hooked direnv into $rc"
-    else
-      SKIPPED+=("hook direnv into your shell: https://direnv.net/docs/hook.html")
-    fi
-  fi
-  direnv allow "$HOME_DIR" && ok "direnv allowed .envrc in $HOME_DIR"
-}
+ssh_matches_gh() { [[ -n "$(ssh_login)" && "$(ssh_login)" == "$(gh_login)" ]]; }
 
 claude_logged_in() { claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; }
 
@@ -321,13 +274,6 @@ mcp_approved() {
 # Connected through the project server or an equivalent claude.ai connector.
 figma_connected() { refresh_mcp; printf '%s\n' "$MCP_LIST" | grep -qE '^(figma|claude\.ai Figma): .*✔ Connected'; }
 atlassian_connected() { refresh_mcp; printf '%s\n' "$MCP_LIST" | grep -qE '^(atlassian|claude\.ai Atlassian[^:]*): .*✔ Connected'; }
-
-all_indexed() {
-  local r
-  for r in Alfie-iOS Alfie-Android Alfie-BFF Alfie-Web Alfie-Mobile-Design-Tokens; do
-    [[ -d "$HOME_DIR/$r/.codegraph" ]] || return 1
-  done
-}
 
 bootstrap_ready() { (cd "$HOME_DIR" && ./bootstrap.sh); }
 
@@ -398,12 +344,11 @@ clean_path() {
 
 run_wizard() {
 
-TOTAL_STAGES=16
+TOTAL_STAGES=13
 ENV_FILE="$HOME_DIR/.env.onboarding"   # remembers your answers between runs (git-ignored)
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 load_brew
 path_prepend "$HOME/.local/bin"
-load_envrc
 
 banner "Alfie onboarding"
 
@@ -448,77 +393,39 @@ else
 fi
 
 # ── 3 ─────────────────────────────────────────────────────────────────────
-stage "Sign gh in to your Mindera GitHub account"
-say "Use the GitHub account that is in the Mindera org."
-while :; do
-  ask MINDERA_LOGIN "Your Mindera GitHub username:" || exit 1
-  [[ -n "$MINDERA_LOGIN" ]] && break
-done
-write_env MINDERA_LOGIN "$MINDERA_LOGIN"
-if gh_knows_mindera; then ok "gh is signed in as $MINDERA_LOGIN"
+stage "Sign in to GitHub"
+say "Use the GitHub account that is in the Mindera org. The agent files issues and"
+say "opens PRs with gh, and git pulls and pushes with the SSH key gh sets up."
+if gh_signed_in; then ok "gh is signed in as $(gh_login)"
 else
-  step "gh opens github.com in your browser: sign in there as $MINDERA_LOGIN."
-  step "When it asks about SSH, choose SSH; let it upload or create a key if it offers."
+  step "gh opens github.com in your browser: sign in there."
+  step "When it asks, let it create an SSH key and upload it to your account."
   pause "Press Enter to start gh auth login."
-  env -u GH_TOKEN gh auth login --hostname github.com --git-protocol ssh --web || true
-  until_ok "gh signed in as $MINDERA_LOGIN (run: gh auth login)" gh_knows_mindera
+  gh auth login --hostname github.com --git-protocol ssh --web || true
+  until_ok "gh signed in (run: gh auth login)" gh_signed_in
 fi
-
-# ── 4 ─────────────────────────────────────────────────────────────────────
-stage "Act as $MINDERA_LOGIN inside this folder"
-if gh_acts_as_mindera; then ok "gh acts as $MINDERA_LOGIN here"
-elif ! gh_knows_mindera; then
-  warn "gh isn't signed in as $MINDERA_LOGIN yet (stage 3): re-run ./onboard.sh once it is."
-  SKIPPED+=("gh acting as $MINDERA_LOGIN in this folder")
-else
-  say "gh is signed in to another account too, and that one is active ($(gh_login))."
-  say "We pin this folder to $MINDERA_LOGIN with a .envrc file: inside it, gh, git and"
-  say "the agent act as $MINDERA_LOGIN; everywhere else stays as it is."
-  # shellcheck disable=SC2016 # written literally into .envrc
-  envrc_line 'export GH_TOKEN="$(gh auth token --user '"$MINDERA_LOGIN"')"'
-  setup_direnv
-  load_envrc
-  until_ok "gh acts as $MINDERA_LOGIN in this folder" gh_acts_as_mindera
-fi
-
-# ── 5 ─────────────────────────────────────────────────────────────────────
-stage "SSH key for $MINDERA_LOGIN"
-current="$(ssh_login)"
-if [[ "$current" == "$MINDERA_LOGIN" ]]; then ok "ssh -T git@github.com greets $MINDERA_LOGIN"
-else
-  if [[ -n "$current" ]]; then
-    say "Your SSH key belongs to $current, so this folder gets its own key for $MINDERA_LOGIN."
-    key="$MINDERA_KEY"
-    if [[ ! -f "$MINDERA_SSH_CONFIG" ]]; then
-      printf 'Host github.com\n  HostName github.com\n  User git\n  IdentityFile %s\n  IdentitiesOnly yes\n' "$MINDERA_KEY" > "$MINDERA_SSH_CONFIG"
-      ok "wrote $MINDERA_SSH_CONFIG"
-    fi
-    # shellcheck disable=SC2016 # written literally into .envrc
-    envrc_line 'export GIT_SSH_COMMAND="ssh -F $HOME/.ssh/config-mindera"'
-    setup_direnv
-    load_envrc
-  else
-    key="$HOME/.ssh/id_ed25519"
-  fi
+if ssh_matches_gh; then ok "ssh -T git@github.com greets $(gh_login)"
+elif gh_signed_in; then
+  key="$HOME/.ssh/id_ed25519"
   if [[ ! -f "$key" ]]; then
     mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
     step "Creating an SSH key at $key (pick a passphrase, or Enter for none)."
-    ssh-keygen -t ed25519 -C "$MINDERA_LOGIN@$(hostname -s)" -f "$key" || true
+    ssh-keygen -t ed25519 -C "$(gh_login)@$(hostname -s)" -f "$key" || true
   fi
   if gh ssh-key add "$key.pub" --title "Alfie $(hostname -s)" >/dev/null 2>&1; then
-    ok "added $key.pub to $MINDERA_LOGIN on GitHub"
+    ok "added $key.pub to $(gh_login) on GitHub"
   else
     pbcopy < "$key.pub" 2>/dev/null && note "copied $key.pub to the clipboard"
     open_url "https://github.com/settings/ssh/new"
-    step "Check the page is signed in as $MINDERA_LOGIN, paste the key, click Add SSH key."
+    step "Paste the key and click Add SSH key."
   fi
   note "If the key list shows Configure SSO next to the key, authorize it for Mindera."
-  until_ok "ssh -T git@github.com greets $MINDERA_LOGIN" ssh_as_mindera
+  until_ok "ssh -T git@github.com greets your GitHub account" ssh_matches_gh
 fi
 
-# ── 6 ─────────────────────────────────────────────────────────────────────
+# ── 4 ─────────────────────────────────────────────────────────────────────
 stage "Clone the Alfie repos"
-if [[ "$(git -C "$HOME_DIR" remote get-url origin)" != "$HOME_REPO_SSH" ]] && ssh_as_mindera; then
+if [[ "$(git -C "$HOME_DIR" remote get-url origin)" != "$HOME_REPO_SSH" ]] && ssh_matches_gh; then
   git -C "$HOME_DIR" remote set-url origin "$HOME_REPO_SSH"
   ok "Alfie-Home now pulls and pushes over SSH"
 fi
@@ -526,7 +433,7 @@ say "bootstrap.sh clones what's missing, copies the team's skills in and checks 
 note "Missing access shows as FAIL: ask your Alfie lead, then check again."
 until_ok "bootstrap.sh reports READY" bootstrap_ready
 
-# ── 7 ─────────────────────────────────────────────────────────────────────
+# ── 5 ─────────────────────────────────────────────────────────────────────
 stage "Claude Code"
 if has claude; then ok "Claude Code $(claude --version 2>/dev/null | head -n 1)"
 else
@@ -545,7 +452,7 @@ fi
 org="$( { claude auth status --json 2>/dev/null || true; } | sed -n 's/.*"orgName": *"\([^"]*\)".*/\1/p')"
 [[ -z "$org" || "$org" == *Mindera* ]] || warn "Claude is signed in to '$org', not Mindera: run claude auth login to switch."
 
-# ── 8 ─────────────────────────────────────────────────────────────────────
+# ── 6 ─────────────────────────────────────────────────────────────────────
 stage "Trust the Home Repo in Claude Code"
 if mcp_approved; then ok "Claude Code trusts this folder and its figma and atlassian servers"
 else
@@ -558,7 +465,7 @@ else
   until_ok "figma and atlassian approved (run claude here, then /mcp)" mcp_approved
 fi
 
-# ── 9 ─────────────────────────────────────────────────────────────────────
+# ── 7 ─────────────────────────────────────────────────────────────────────
 stage "Sign in to Figma and Jira"
 say "The agent reads designs from Figma and tickets from Jira."
 if figma_connected; then ok "Figma connected"
@@ -574,25 +481,7 @@ else
   until_ok "Atlassian connected (run: claude mcp login atlassian)" atlassian_connected
 fi
 
-# ── 10 ────────────────────────────────────────────────────────────────────
-stage "CodeGraph code index (recommended)"
-say "CodeGraph lets the agent find code by symbol and call path instead of grepping."
-if has codegraph && all_indexed; then ok "CodeGraph installed and every repo indexed"
-elif confirm "Set up CodeGraph and index every repo (a few minutes)?"; then
-  if ! has codegraph; then
-    curl -fsSL https://raw.githubusercontent.com/colbymchenry/codegraph/main/install.sh | sh
-    path_prepend "$HOME/.local/bin"
-  fi
-  if has codegraph; then
-    codegraph install --target=claude --yes
-    (cd "$HOME_DIR" && ./bootstrap.sh --codegraph) || true
-  fi
-  until_ok "CodeGraph installed and every repo indexed (./bootstrap.sh --codegraph)" all_indexed
-else
-  note "Skipped. Set it up any time: ONBOARDING.md, step 3."
-fi
-
-# ── 11 ────────────────────────────────────────────────────────────────────
+# ── 8 ─────────────────────────────────────────────────────────────────────
 stage "Your repos"
 say "Which repos will you work in? The next stages set those up to build."
 note "Any of: ios android bff web (space-separated), or all."
@@ -606,7 +495,7 @@ while :; do
 done
 write_env WORK_REPOS "$WORK_REPOS"
 
-# ── 12 ────────────────────────────────────────────────────────────────────
+# ── 9 ─────────────────────────────────────────────────────────────────────
 stage "Alfie-iOS"
 if ! works_in ios; then note "Not one of your repos: skipped."
 else
@@ -635,7 +524,7 @@ else
   note "First build: open Alfie-iOS/Alfie/Alfie.xcodeproj in Xcode, or ask the agent to verify."
 fi
 
-# ── 13 ────────────────────────────────────────────────────────────────────
+# ── 10 ────────────────────────────────────────────────────────────────────
 stage "Alfie-Android"
 if ! works_in android; then note "Not one of your repos: skipped."
 else
@@ -652,7 +541,7 @@ else
   pause "Press Enter once the project has synced."
 fi
 
-# ── 14 ────────────────────────────────────────────────────────────────────
+# ── 11 ────────────────────────────────────────────────────────────────────
 stage "Alfie-BFF"
 if ! works_in bff && ! works_in ios; then note "Not one of your repos: skipped."
 else
@@ -665,7 +554,7 @@ else
   note "Run it with no platform credentials: cd Alfie-BFF && yarn start:mock"
 fi
 
-# ── 15 ────────────────────────────────────────────────────────────────────
+# ── 12 ────────────────────────────────────────────────────────────────────
 stage "Alfie-Web"
 if ! works_in web; then note "Not one of your repos: skipped."
 else
@@ -677,7 +566,7 @@ else
   note "Run it: cd Alfie-Web && pnpm dev"
 fi
 
-# ── 16 ────────────────────────────────────────────────────────────────────
+# ── 13 ────────────────────────────────────────────────────────────────────
 stage "Final check"
 until_ok "bootstrap.sh reports READY" bootstrap_ready
 pause "Press Enter for the summary."
@@ -688,9 +577,6 @@ if (( ${#SKIPPED[@]} )); then
   exit 1
 fi
 printf '%s%s  Ready.%s Start every session in %s.\n\n' "$BOLD" "$GREEN" "$RESET" "$HOME_DIR"
-if [[ -f "$HOME_DIR/.envrc" ]]; then
-  note "Open a new terminal before working here, so direnv picks up .envrc."
-fi
 if confirm "Open Claude Code for your first task now?"; then
   cd "$HOME_DIR"
   exec claude "I'm new to Alfie and just ran onboard.sh. Confirm my setup against ONBOARDING.md (list the three most recently updated ALFMOB tickets as the Jira check), then take me through Get Started."
