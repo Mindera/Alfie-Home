@@ -249,11 +249,51 @@ gh_signed_in() { [[ -n "$(gh_login)" ]]; }
 
 # Login GitHub greets this machine's SSH key with, or nothing.
 ssh_login() {
-  { ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 git@github.com 2>&1 || true; } |
+  { ssh -T -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 git@github.com </dev/null 2>&1 || true; } |
     sed -n 's/^Hi \([^!]*\)!.*/\1/p'
 }
 
 ssh_matches_gh() { [[ -n "$(ssh_login)" && "$(ssh_login)" == "$(gh_login)" ]]; }
+
+# ── Coding agents ──
+# Every agent reads AGENTS.md, .agents/skills and its own copy of the tool
+# servers (.mcp.json, .cursor/mcp.json, .codex/config.toml, .gemini/settings.json).
+# Only installing, signing in and launching differ, and those live here.
+AGENT_CHOICES="claude codex cursor copilot gemini"
+FIRST_TASK="I'm new to Alfie and just ran onboard.sh. Confirm my setup against ONBOARDING.md (list the three most recently updated ALFMOB tickets as the Jira check), then take me through Get Started."
+
+agent_name() {
+  case "$1" in
+    claude) echo "Claude Code" ;; codex) echo "Codex" ;; cursor) echo "Cursor" ;;
+    copilot) echo "GitHub Copilot CLI" ;; gemini) echo "Gemini CLI" ;;
+  esac
+}
+
+cursor_installed() { [[ -d /Applications/Cursor.app || -d "$HOME/Applications/Cursor.app" ]]; }
+
+agent_installed() {
+  if [[ "$AGENT" == cursor ]]; then cursor_installed; else has "$AGENT"; fi
+}
+
+install_agent() {
+  case "$AGENT" in
+    claude)  curl -fsSL https://claude.ai/install.sh | bash; path_prepend "$HOME/.local/bin" ;;
+    codex)   brew install --cask codex ;;
+    cursor)  brew install --cask cursor ;;
+    copilot) brew install --cask copilot-cli ;;
+    gemini)  brew install gemini-cli ;;
+  esac
+}
+
+# guided "what": for a step only the person can see through; a no is recorded
+# as skipped, so the closing summary lists it.
+guided() {
+  if confirm "$1: done?"; then ok "$1"
+  else SKIPPED+=("$1"); warn "skipped: $1"
+  fi
+}
+
+codex_logged_in() { codex login status >/dev/null 2>&1; }
 
 claude_logged_in() { claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; }
 
@@ -308,8 +348,25 @@ ios_secrets_revealed() {
   done < <(sed 's/:.*//' "$HOME_DIR/Alfie-iOS/.gitsecret/paths/mapping.cfg")
 }
 
-android_studio_installed() {
-  [[ -d "/Applications/Android Studio.app" || -d "$HOME/Applications/Android Studio.app" ]]
+studio_app() {
+  local a
+  for a in "/Applications/Android Studio.app" "$HOME/Applications/Android Studio.app"; do
+    [[ -d "$a" ]] && printf '%s' "$a" && return 0
+  done
+  return 1
+}
+
+android_studio_installed() { studio_app >/dev/null; }
+
+android_sdk() { printf '%s' "${ANDROID_HOME:-$HOME/Library/Android/sdk}"; }
+
+# Studio's setup wizard has downloaded an SDK platform, and Gradle configures
+# the project with Studio's bundled Java.
+android_ready() {
+  [[ -n "$(ls "$(android_sdk)/platforms" 2>/dev/null)" ]] || return 1
+  ( cd "$HOME_DIR/Alfie-Android" &&
+    JAVA_HOME="$(studio_app)/Contents/jbr/Contents/Home" ANDROID_HOME="$(android_sdk)" \
+      ./gradlew -q help </dev/null >/dev/null 2>&1 )
 }
 
 bff_ready() { [[ -d "$HOME_DIR/Alfie-BFF/node_modules" && -f "$HOME_DIR/Alfie-BFF/.env" ]]; }
@@ -344,7 +401,7 @@ clean_path() {
 
 run_wizard() {
 
-TOTAL_STAGES=13
+TOTAL_STAGES=12
 ENV_FILE="$HOME_DIR/.env.onboarding"   # remembers your answers between runs (git-ignored)
 export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 load_brew
@@ -355,14 +412,20 @@ banner "Alfie onboarding"
 # ── 1 ─────────────────────────────────────────────────────────────────────
 stage "Request access"
 say "Ask your Alfie lead for these now: everything after GitHub waits on them."
-step "GitHub: membership of the Mindera org, write access to the six Alfie repos"
-step "Atlassian (mindera.atlassian.net): Jira projects ALFMOB and AF"
-step "Figma: the Alfie Mobile design files"
-step "Claude: a seat on Mindera's Claude account"
-step "iOS only: the team's GPG key pair for git-secret (two .gpg files)"
+request="Hi! I'm joining Alfie. Could you give me access to:
+- GitHub: the Mindera org, with write access to Alfie-Home, Alfie-iOS, Alfie-Android, Alfie-BFF, Alfie-Web and Alfie-Mobile-Design-Tokens
+- Atlassian (mindera.atlassian.net): Jira projects ALFMOB and AF
+- Figma: the Alfie Mobile design files
+- An account for the coding agent I'll use (which ones does Mindera provide?)
+- iOS only: the team's GPG key pair for git-secret
+My GitHub username: "
+printf '%s\n' "$request" | sed 's/^/    /'
+if printf '%s' "$request" | pbcopy 2>/dev/null; then
+  ok "copied this request to the clipboard: paste it to your Alfie lead and add your GitHub username"
+fi
 note "The wizard checks each one as it gets there. If access hasn't landed yet,"
 note "skip that check (s) and re-run ./onboard.sh later."
-pause "Press Enter once you've asked."
+pause "Press Enter once you've sent it."
 
 # ── 2 ─────────────────────────────────────────────────────────────────────
 stage "Command-line tools"
@@ -434,54 +497,110 @@ note "Missing access shows as FAIL: ask your Alfie lead, then check again."
 until_ok "bootstrap.sh reports READY" bootstrap_ready
 
 # ── 5 ─────────────────────────────────────────────────────────────────────
-stage "Claude Code"
-if has claude; then ok "Claude Code $(claude --version 2>/dev/null | head -n 1)"
+stage "Your coding agent"
+say "Pick the agent you'll work with. The team's instructions (AGENTS.md), skills and"
+say "tool servers come with this folder and work with each of them."
+note "claude (Claude Code) · codex (Codex) · cursor (Cursor) · copilot (GitHub Copilot CLI) · gemini (Gemini CLI)"
+while :; do
+  ask AGENT "Agent:" || exit 1
+  [[ " $AGENT_CHOICES " == *" $AGENT "* ]] && break
+  warn "pick one of: $AGENT_CHOICES"
+done
+write_env AGENT "$AGENT"
+if agent_installed; then ok "$(agent_name "$AGENT") installed"
 else
-  if confirm "Install Claude Code now?"; then
-    curl -fsSL https://claude.ai/install.sh | bash
-    path_prepend "$HOME/.local/bin"
-  fi
-  until_ok "Claude Code installed (https://claude.ai/install.sh)" has claude
+  if confirm "Install $(agent_name "$AGENT") now?"; then install_agent || true; fi
+  until_ok "$(agent_name "$AGENT") installed" agent_installed
 fi
-if claude_logged_in; then ok "signed in to Claude"
-else
-  step "Sign in with your Mindera Claude account in the browser that opens."
-  claude auth login || true
-  until_ok "signed in to Claude (run: claude auth login)" claude_logged_in
-fi
-org="$( { claude auth status --json 2>/dev/null || true; } | sed -n 's/.*"orgName": *"\([^"]*\)".*/\1/p')"
-[[ -z "$org" || "$org" == *Mindera* ]] || warn "Claude is signed in to '$org', not Mindera: run claude auth login to switch."
+case "$AGENT" in
+  claude)
+    if claude_logged_in; then ok "signed in to Claude"
+    else
+      step "Sign in with your Mindera Claude account in the browser that opens."
+      claude auth login || true
+      until_ok "signed in to Claude (run: claude auth login)" claude_logged_in
+    fi
+    org="$( { claude auth status --json 2>/dev/null || true; } | sed -n 's/.*"orgName": *"\([^"]*\)".*/\1/p')"
+    [[ -z "$org" || "$org" == *Mindera* ]] || warn "Claude is signed in to '$org', not Mindera: run claude auth login to switch." ;;
+  codex)
+    if codex_logged_in; then ok "signed in to Codex"
+    else
+      step "Sign in to Codex in the browser that opens."
+      codex login || true
+      until_ok "signed in to Codex (run: codex login)" codex_logged_in
+    fi ;;
+  cursor)
+    open -a Cursor "$HOME_DIR" || true
+    step "Cursor opens on this folder: sign in, and trust the folder if it asks."
+    guided "signed in to Cursor" ;;
+  copilot)
+    step "Sign in to GitHub Copilot with your GitHub account."
+    copilot login || true
+    guided "signed in to GitHub Copilot" ;;
+  gemini)
+    note "Gemini CLI asks you to sign in the first time it opens, in the next stage." ;;
+esac
 
 # ── 6 ─────────────────────────────────────────────────────────────────────
-stage "Trust the Home Repo in Claude Code"
-if mcp_approved; then ok "Claude Code trusts this folder and its figma and atlassian servers"
-else
-  say "Claude Code opens here now. In it:"
-  step "Trust this folder when asked."
-  step "Approve the figma and atlassian servers (no prompt? type /mcp to enable them)."
-  step "Type /exit to come back to this wizard."
-  pause "Press Enter to open Claude Code."
-  (cd "$HOME_DIR" && claude) || true
-  until_ok "figma and atlassian approved (run claude here, then /mcp)" mcp_approved
-fi
+stage "Sign in to Figma and Jira"
+say "The agent reads designs from Figma and tickets from Jira. Both tool servers come"
+say "with this folder; you sign in to each once."
+case "$AGENT" in
+  claude)
+    if mcp_approved; then ok "Claude Code trusts this folder and its figma and atlassian servers"
+    else
+      say "Claude Code opens here now. In it:"
+      step "Trust this folder when asked."
+      step "Approve the figma and atlassian servers (no prompt? type /mcp to enable them)."
+      step "Type /exit to come back to this wizard."
+      pause "Press Enter to open Claude Code."
+      (cd "$HOME_DIR" && claude) || true
+      until_ok "figma and atlassian approved (run claude here, then /mcp)" mcp_approved
+    fi
+    if figma_connected; then ok "Figma connected"
+    else
+      step "Sign in to Figma in the browser with the account that has the Alfie files."
+      (cd "$HOME_DIR" && claude mcp login figma) || true
+      until_ok "Figma connected (run: claude mcp login figma)" figma_connected
+    fi
+    if atlassian_connected; then ok "Atlassian connected"
+    else
+      step "Sign in to Atlassian in the browser with your Mindera account."
+      (cd "$HOME_DIR" && claude mcp login atlassian) || true
+      until_ok "Atlassian connected (run: claude mcp login atlassian)" atlassian_connected
+    fi ;;
+  codex)
+    say "Codex reads the servers in .codex/config.toml once it trusts this folder."
+    step "Codex opens here now: trust the folder when it asks, then quit (Ctrl+C)."
+    pause "Press Enter to open Codex."
+    (cd "$HOME_DIR" && codex) || true
+    step "Sign in to Figma, then Atlassian, in the browser tabs that open."
+    (cd "$HOME_DIR" && codex mcp login figma) || true
+    (cd "$HOME_DIR" && codex mcp login atlassian) || true
+    guided "Figma and Atlassian signed in in Codex" ;;
+  cursor)
+    step "In Cursor, open Settings, then MCP: turn on figma and atlassian from this project."
+    step "Sign in to each when Cursor asks (Figma: the account with the Alfie files; Atlassian: Mindera)."
+    guided "Figma and Atlassian connected in Cursor" ;;
+  copilot)
+    say "Copilot opens here now. In it:"
+    step "Trust this folder when asked."
+    step "Type /mcp and sign in to figma, then atlassian."
+    step "Type /exit to come back to this wizard."
+    pause "Press Enter to open Copilot."
+    (cd "$HOME_DIR" && copilot) || true
+    guided "Figma and Atlassian signed in in Copilot" ;;
+  gemini)
+    say "Gemini CLI opens here now. In it:"
+    step "Sign in with Google if it asks, and trust this folder."
+    step "Type /mcp auth figma, sign in; then /mcp auth atlassian, sign in."
+    step "Type /quit to come back to this wizard."
+    pause "Press Enter to open Gemini CLI."
+    (cd "$HOME_DIR" && gemini) || true
+    guided "Figma and Atlassian signed in in Gemini CLI" ;;
+esac
 
 # ── 7 ─────────────────────────────────────────────────────────────────────
-stage "Sign in to Figma and Jira"
-say "The agent reads designs from Figma and tickets from Jira."
-if figma_connected; then ok "Figma connected"
-else
-  step "Sign in to Figma in the browser with the account that has the Alfie files."
-  (cd "$HOME_DIR" && claude mcp login figma) || true
-  until_ok "Figma connected (run: claude mcp login figma)" figma_connected
-fi
-if atlassian_connected; then ok "Atlassian connected"
-else
-  step "Sign in to Atlassian in the browser with your Mindera account."
-  (cd "$HOME_DIR" && claude mcp login atlassian) || true
-  until_ok "Atlassian connected (run: claude mcp login atlassian)" atlassian_connected
-fi
-
-# ── 8 ─────────────────────────────────────────────────────────────────────
 stage "Your repos"
 say "Which repos will you work in? The next stages set those up to build."
 note "Any of: ios android bff web (space-separated), or all."
@@ -495,15 +614,23 @@ while :; do
 done
 write_env WORK_REPOS "$WORK_REPOS"
 
-# ── 9 ─────────────────────────────────────────────────────────────────────
+# ── 8 ─────────────────────────────────────────────────────────────────────
 stage "Alfie-iOS"
 if ! works_in ios; then note "Not one of your repos: skipped."
 else
   if xcodebuild -version >/dev/null 2>&1; then ok "$(xcodebuild -version | head -n 1)"
   else
-    open_url "https://apps.apple.com/app/xcode/id497799835"
-    step "Install Xcode from the App Store, open it once to finish setup."
-    step "Then run: sudo xcode-select -s /Applications/Xcode.app"
+    if [[ ! -d /Applications/Xcode.app ]]; then
+      open_url "https://apps.apple.com/app/xcode/id497799835"
+      step "Install Xcode from the App Store (it is large: this can take a while)."
+      until_ok "Xcode in /Applications" test -d /Applications/Xcode.app
+    fi
+    if [[ -d /Applications/Xcode.app ]]; then
+      step "Selecting Xcode and accepting its licence: macOS asks for your password."
+      sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+      sudo xcodebuild -license accept || true
+      sudo xcodebuild -runFirstLaunch || true
+    fi
     until_ok "Xcode installed and selected" xcodebuild -version
   fi
   if brew bundle check --file "$HOME_DIR/Alfie-iOS/Brewfile" >/dev/null 2>&1; then ok "Brewfile tools (git-secret, xcbeautify)"
@@ -524,24 +651,27 @@ else
   note "First build: open Alfie-iOS/Alfie/Alfie.xcodeproj in Xcode, or ask the agent to verify."
 fi
 
-# ── 10 ────────────────────────────────────────────────────────────────────
+# ── 9 ─────────────────────────────────────────────────────────────────────
 stage "Alfie-Android"
 if ! works_in android; then note "Not one of your repos: skipped."
 else
   if android_studio_installed; then ok "Android Studio"
   else
-    open_url "https://developer.android.com/studio"
-    step "Download and install Android Studio, open it once and finish its setup wizard."
-    until_ok "Android Studio in /Applications" android_studio_installed
+    step "Installing Android Studio."
+    brew install --cask android-studio || true
+    until_ok "Android Studio in /Applications (brew install --cask android-studio)" android_studio_installed
   fi
-  if confirm "Open Alfie-Android in Android Studio now?"; then
+  if android_ready; then ok "Android SDK installed and the project configures with Gradle"
+  else
     open -a "Android Studio" "$HOME_DIR/Alfie-Android" || true
+    step "Android Studio opens: finish its setup wizard (it downloads the Android SDK)."
+    note "The check runs ./gradlew help with Studio's Java; the first run takes a few minutes."
+    until_ok "Android SDK installed and ./gradlew help passes in Alfie-Android" android_ready
   fi
-  step "Let the Gradle sync finish, and create an emulator in Device Manager."
-  pause "Press Enter once the project has synced."
+  note "To run the app: create an emulator in Android Studio's Device Manager."
 fi
 
-# ── 11 ────────────────────────────────────────────────────────────────────
+# ── 10 ────────────────────────────────────────────────────────────────────
 stage "Alfie-BFF"
 if ! works_in bff && ! works_in ios; then note "Not one of your repos: skipped."
 else
@@ -554,7 +684,7 @@ else
   note "Run it with no platform credentials: cd Alfie-BFF && yarn start:mock"
 fi
 
-# ── 12 ────────────────────────────────────────────────────────────────────
+# ── 11 ────────────────────────────────────────────────────────────────────
 stage "Alfie-Web"
 if ! works_in web; then note "Not one of your repos: skipped."
 else
@@ -566,10 +696,9 @@ else
   note "Run it: cd Alfie-Web && pnpm dev"
 fi
 
-# ── 13 ────────────────────────────────────────────────────────────────────
+# ── 12 ────────────────────────────────────────────────────────────────────
 stage "Final check"
 until_ok "bootstrap.sh reports READY" bootstrap_ready
-pause "Press Enter for the summary."
 
 finish
 if (( ${#SKIPPED[@]} )); then
@@ -577,9 +706,18 @@ if (( ${#SKIPPED[@]} )); then
   exit 1
 fi
 printf '%s%s  Ready.%s Start every session in %s.\n\n' "$BOLD" "$GREEN" "$RESET" "$HOME_DIR"
-if confirm "Open Claude Code for your first task now?"; then
+if confirm "Open $(agent_name "$AGENT") for your first task now?"; then
   cd "$HOME_DIR"
-  exec claude "I'm new to Alfie and just ran onboard.sh. Confirm my setup against ONBOARDING.md (list the three most recently updated ALFMOB tickets as the Jira check), then take me through Get Started."
+  case "$AGENT" in
+    claude) exec claude "$FIRST_TASK" ;;
+    codex)  exec codex "$FIRST_TASK" ;;
+  esac
+  printf '%s' "$FIRST_TASK" | pbcopy 2>/dev/null && ok "copied your first prompt to the clipboard: paste it in"
+  case "$AGENT" in
+    cursor)  open -a Cursor "$HOME_DIR" ;;
+    copilot) exec copilot ;;
+    gemini)  exec gemini ;;
+  esac
 fi
 }
 

@@ -2,10 +2,13 @@
 
 Alfie is a storefront accelerator: native iOS and Android apps and a Next.js web front end, all
 reading from one GraphQL BFF, styled by design tokens exported from Figma. You work on all of it
-from this folder, the Home Repo, with an agent that already knows the repos, the team's skills and
-the team's flow. This guide gets you from nothing to that first agent session.
+from this folder, the Home Repo, with the coding agent of your choice: Claude Code, Codex, Cursor,
+GitHub Copilot or Gemini CLI. Whichever you pick already knows the repos, the team's skills and the
+team's flow.
 
-**The quick way:** run the onboarding wizard. It walks you through every step below, does what it
+## Set Up
+
+Run the onboarding wizard. It takes you from a new Mac to your first agent session, does what it
 can for you and checks each step before moving on. Re-run it any time; it skips what is done.
 
 ```bash
@@ -13,98 +16,61 @@ git clone https://github.com/Mindera/Alfie-Home.git ~/Workspace/Alfie-Home
 ~/Workspace/Alfie-Home/onboard.sh
 ```
 
-The rest of this page is the same steps in writing. Every step ends on a **Done when** line. Do not
-move on until it holds.
-
-## Your Setup Checklist
-
-### 1. Accounts and access
-
-Ask for these on day one; the rest of the setup waits on them. Your Alfie lead requests or grants
-each one.
-
-| Access | What for | Check |
+| Stage | What you do | What the wizard does |
 |---|---|---|
-| GitHub account in the `Mindera` org, with write access to the six Alfie repos | Cloning, issues, PRs. `Alfie-BFF`, `Alfie-Web` and `Alfie-Mobile-Design-Tokens` are private | https://github.com/Mindera/Alfie-BFF opens |
-| Atlassian account on `mindera.atlassian.net`, Jira projects `ALFMOB` and `AF` | `ALFMOB` holds app and web work, `AF` holds BFF work; the agent reads tickets from both | The `ALFMOB` board opens |
-| Figma access to the Alfie Mobile design files | The agent reads design specs and tokens while building UI | The Alfie file opens in Figma |
-| A Claude seat on Mindera's Claude account | Claude Code | You can sign in at https://claude.ai |
-| The team's GPG key pair for `git-secret` (iOS only) | Decrypting the iOS app's config | You have the two `.gpg` files |
+| Access | Send the request it copies to your clipboard | Lists the five accesses: GitHub org, Jira, Figma, your agent's account, iOS GPG keys |
+| Tools and GitHub | Sign in to GitHub in the browser | Installs the Xcode command-line tools, Homebrew and `gh`; `gh` creates and uploads your SSH key |
+| Clone | Nothing, unless access is missing | Runs `bootstrap.sh` until it reports `READY`: clones the repos, copies the skills in, checks you can push |
+| Your agent | Pick it, sign in | Installs it |
+| Figma and Jira | Sign in to each in the browser | Opens the agent where it needs you |
+| Your repos | Pick the repos you'll work in | iOS: Xcode, Brewfile, secrets. Android: Studio, SDK, Gradle. BFF and Web: Node, dependencies, env files |
+| Final check | Nothing | Checks `bootstrap.sh` again, then opens your agent on a first task |
 
-**Done when** every check in the table passes.
+**Done when** the wizard ends on **Ready.** Anything you skipped is listed; finish it and re-run.
 
-### 2. Git: tools, sign-in and the clone
+### Without the wizard
 
-1. Install the tools: `brew install git gh`.
-2. Sign `gh` in with your GitHub account that is in the Mindera org: `gh auth login` (GitHub.com,
-   SSH), and let it create an SSH key and upload it. The agent files issues and opens PRs through
-   `gh`, and git pulls and pushes with that key. If the org enforces SSO, authorize the key for
-   `Mindera` on GitHub's SSH keys page.
-3. Clone and bootstrap:
+1. **Access:** ask your Alfie lead for the five accesses in the table above.
+2. **Git:** `brew install git gh`, then `gh auth login` with your GitHub account that is in the
+   Mindera org (GitHub.com, SSH; let it create and upload a key). Clone as above and run
+   `./bootstrap.sh` until it reports `READY`.
+3. **Agent:** install it, sign in, open it in this folder and trust the folder. Then sign in to the
+   `figma` and `atlassian` tool servers (see the table below).
+4. **Repos:** `./bootstrap.sh --deps` installs every repo's dependencies. Then each repo's README:
+   `git secret reveal` in `Alfie-iOS` with the team's GPG keys, `cp .env.example .env` in
+   `Alfie-BFF`, `cp .env.example .env.local` in `Alfie-Web`, Android Studio for `Alfie-Android`.
 
-   ```bash
-   git clone git@github.com:Mindera/Alfie-Home.git ~/Workspace/Alfie-Home
-   ~/Workspace/Alfie-Home/bootstrap.sh
-   ```
+**Done when** `bootstrap.sh` reports `READY`, and your agent, started in this folder, lists the
+three most recently updated `ALFMOB` tickets and starts the `grill-with-docs` skill.
 
-   `bootstrap.sh` checks you can reach every repo, clones the missing ones beside this README,
-   copies the team's skills in and prints a readiness report, including whether your `gh` account
-   can push to each repo. It is safe to re-run at any time.
-
-**Done when** `ssh -T git@github.com` greets your GitHub login and `bootstrap.sh` ends on `READY`,
-or on `READY with 1 warning(s)` where that warning is the missing `claude` CLI (step 3 installs it).
-
-### 3. AI wiring
-
-Most of the wiring arrives with the clone. You install the agent and sign in to two services.
-
-**What the clone already gives you**
+## What Every Agent Gets From This Folder
 
 | Piece | Where | What it does |
 |---|---|---|
-| Home instructions | `CLAUDE.md` | The repo list and the working rules every session starts from |
-| Repo instructions | `<repo>/CLAUDE.md` | Each repo's rules, verification and docs, read when the agent works there |
-| Team skills | `.claude/skills/` | The flow below: `/grill-with-docs`, `/to-spec`, `/implement`, `/code-review`, … |
-| Repo skills | `<repo>/.claude/skills/` | Skills for one repo, e.g. `/swiftui-specialist` in `Alfie-iOS`; they appear once the agent first touches a file in that repo |
+| Home instructions | `AGENTS.md` | The repo list and the working rules every session starts from |
+| Repo instructions | `<repo>/AGENTS.md` | Each repo's rules, verification and docs, read when the agent works there |
+| Team skills | `.agents/skills/` | The team's flow below: `grill-with-docs`, `to-spec`, `implement`, `code-review`, … |
+| Repo skills | `<repo>/.agents/skills/` | Skills for one repo, e.g. `swiftui-specialist` in `Alfie-iOS` |
 | Agent docs | `docs/agents/` | Where issues go (Jira and GitHub), the triage labels, the domain docs |
 | Glossaries | `GLOSSARY-MAP.md` | One `GLOSSARY.md` per repo: the words the team uses |
-| Tool servers | `.mcp.json` | Figma and Atlassian (Jira), shared by everyone |
-| Shared settings | `.claude/settings.json` | Pre-approved read-only commands and the tool servers above |
+| Tool servers | `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, `.gemini/settings.json` | Figma and Atlassian (Jira), in each agent's format; no credentials |
+| Claude Code extras | `.claude/settings.json`, `.claude/skills` | Pre-approved read-only commands; a link to `.agents/skills` |
 
-**What you do once**
+How each agent opens here, signs in to the tool servers and runs a skill. Most of the flow's skills
+(`grill-with-docs`, `to-spec`, `implement`, `wayfinder`, …) only run when you start them yourself;
+the agent won't pick them on its own.
 
-1. Install Claude Code and sign in with your Mindera Claude account:
-   `curl -fsSL https://claude.ai/install.sh | bash`, then `claude`. The desktop app and the IDE
-   extensions work too; open this folder in them.
-2. Start in the Home Repo: `cd ~/Workspace/Alfie-Home && claude`. Trust the folder when asked;
-   that also turns on the `figma` and `atlassian` servers from `.mcp.json`. If Claude Code asks
-   about them anyway, approve both.
-3. Run `/mcp`, pick `figma` and then `atlassian`, and sign in to each in the browser. Already have
-   the Figma or Atlassian connector on your claude.ai account? Keep one of the two: disable the
-   project server in `/mcp`, or the agent sees every tool twice.
-4. Leave the `mattpocock-skills` plugin uninstalled at user scope. The Home Repo carries the same
-   skills, pinned, and the plugin would list each one twice. The plugin is only for a session
-   started inside one repo (each repo's README says how).
+| Agent | Open it | Sign in to `figma` and `atlassian` | Start a skill |
+|---|---|---|---|
+| Claude Code | `claude` | `/mcp`, or `claude mcp login <name>` | `/grill-with-docs` |
+| Codex | `codex` (trust the folder) | `codex mcp login <name>` | `$grill-with-docs` |
+| Cursor | Open this folder | Settings → MCP, sign in when asked | Pick it from the agent's skill list |
+| GitHub Copilot CLI | `copilot` | `/mcp` | Pick it from the agent's skill list |
+| Gemini CLI | `gemini` | `/mcp auth <name>` | Pick it from the agent's skill list |
 
-**Done when** `bootstrap.sh` prints a bare `READY`, and in a session started in the Home Repo:
-
-- typing `/` lists `grill-with-docs`, `wayfinder` and `code-review`;
-- `/mcp` shows `figma` and `atlassian` connected;
-- "list the three most recently updated ALFMOB tickets" comes back with them.
-
-### 4. Each repo's own setup
-
-Dependencies, secrets and simulators belong to each repo. Install every repo's dependencies with
-`./bootstrap.sh --deps`, then follow the README of each repo you will work in:
-
-- `Alfie-iOS`: decrypt the config with the GPG keys from step 1 (`git secret reveal`, README
-  §Sensitive Files).
-- `Alfie-BFF`: `cp .env.example .env`; `yarn start:mock` runs it with no platform credentials.
-- `Alfie-Web`: `cp .env.example .env.local`.
-- `Alfie-Android`: the README covers the emulator and the local BFF.
-
-**Done when** each repo you will work in builds, and its tests pass, as its `CLAUDE.md`
-§Verification defines.
+Claude Code only: if your claude.ai account already has the Figma or Atlassian connector, disable
+the project server in `/mcp` so the agent doesn't see every tool twice. Leave the
+`mattpocock-skills` plugin uninstalled at user scope: this folder carries the same skills.
 
 ## Team Tips
 
@@ -115,42 +81,42 @@ Dependencies, secrets and simulators belong to each repo. Install every repo's d
   `docs/agents/issue-tracker.md` says, e.g. `feature/ALFMOB-<id>-<slug>`.
 - **The main flow**, idea to merged PR:
   1. A Jira ticket exists first (`ALFMOB-<id>`, or `AF-<id>` for the BFF).
-  2. `/grill-with-docs` interviews you about it and records new terms and decisions in the repo's
+  2. `grill-with-docs` interviews you about it and records new terms and decisions in the repo's
      glossary and ADRs.
-  3. Small work: `/implement` right there. Multi-session work: `/to-spec`, then `/to-tickets`;
-     both publish GitHub issues starting with a `Jira:` line, in the repo the work changes.
-  4. `/implement` per ticket (`/clear` between tickets), or `/implement-spec` for the whole spec.
-     Both build test-first with `/tdd` and finish with `/code-review`.
-  5. `/pr` writes the PR body. The work is done when the repo's `CLAUDE.md` §Verification passes.
-- **Too big or too foggy to spec?** `/wayfinder` turns it into a map of decision tickets.
-- **Something broken?** `/diagnosing-bugs`. **Not sure which skill?** `/ask-matt`.
+  3. Small work: `implement` right there. Multi-session work: `to-spec`, then `to-tickets`; both
+     publish GitHub issues starting with a `Jira:` line, in the repo the work changes.
+  4. `implement` per ticket (a fresh session between tickets), or `implement-spec` for the whole
+     spec. Both build test-first with `tdd` and finish with `code-review`.
+  5. `pr` writes the PR body. The work is done when the repo's `AGENTS.md` §Verification passes.
+- **Too big or too foggy to spec?** `wayfinder` turns it into a map of decision tickets.
+- **Something broken?** `diagnosing-bugs`. **Not sure which skill?** `ask-matt`.
 - **Use the glossary's words** in tickets, code and PRs. The agent does, and flags a term that is
   missing.
-- **Changing the shared setup** (this guide, the skills, `CLAUDE.md`, `.mcp.json`) is a PR on
+- **Changing the shared setup** (this guide, the skills, `AGENTS.md`, the tool servers) is a PR on
   `Mindera/Alfie-Home`. `git pull` here now and then to pick up what others changed.
 
 ## Get Started
 
-Pick a small ticket with your Alfie lead, then ask the agent:
+Pick a small ticket with your Alfie lead, then start the `grill-with-docs` skill (see "Start a
+skill" above) with:
 
-> Read ALFMOB-<id> and grill me on it with /grill-with-docs. Stop before publishing anything.
+> Read ALFMOB-<id> and grill me on it. Stop before publishing anything.
 
 You will see the repos, the glossary, Jira and the skills work together, with nothing written
 anywhere you did not approve.
 
-<!-- INSTRUCTION FOR CLAUDE: A new teammate wants to set up for Alfie. You are their onboarding
+<!-- INSTRUCTION FOR THE AGENT: A new teammate wants to set up for Alfie. You are their onboarding
 buddy: warm, brief, practical.
 
 1. Welcome them to Alfie in one or two sentences.
 2. Find out what is already in place. Run `./bootstrap.sh` if this folder is the cloned Home Repo
-   and read its report (`onboard.sh` is the same walkthrough for a terminal; it waits for typed
-   answers, so suggest the person runs it in their own terminal rather than running it yourself); check which skills and tool servers this session has. Report the four
-   setup steps as a markdown checklist, [x] done or [ ] not yet, one sentence each, done items
-   first.
-3. Offer to start on the first unchecked step; on a yes, work through the rest in order. Do the
-   steps you can run yourself. For the ones only the person can do (requesting access, browser
-   sign-ins, `/mcp`, GPG keys), say exactly what to do and wait. Hold each step to its
-   **Done when** line before moving on.
+   and read its report, and check which skills and tool servers this session has. Report what is
+   done and what is not as a markdown checklist, [x] or [ ], one sentence each, done items first.
+3. For what is missing, suggest they run `./onboard.sh` in their own terminal: it waits for typed
+   answers, so do not run it yourself. If they would rather go by hand, follow "Without the
+   wizard": do the steps you can run yourself, and for the ones only they can do (requesting
+   access, browser sign-ins, GPG keys) say exactly what to do and wait. Hold each step to its
+   **Done when** line.
 4. Once set up, go through Team Tips briefly, then offer the Get Started task.
 
 Use only what this guide says; do not invent contacts, channels or steps. -->
