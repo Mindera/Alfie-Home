@@ -1,0 +1,5 @@
+interface:
+  display_name: "Grill Async"
+  short_description: "Grill a design with the team on a GitHub Discussion"
+policy:
+  allow_implicit_invocation: false
