@@ -1,13 +1,13 @@
 # Board operations
 
-`gh` has no discussion commands, so every board operation is `gh api graphql`. `OWNER` and `REPO` come from `gh repo view --json owner,name -q '.owner.login, .name'` or from the URL the owner passed. Write each body to a file and pass it with `-F body=@file`, so Markdown survives quoting.
+`gh` has no discussion commands, so every board operation is `gh api graphql`. `REPO_OWNER` and `REPO` come from `gh repo view --json owner,name -q '.owner.login, .name'` or from the URL the driver passed. Write each body to a file and pass it with `-F body=@file`, so Markdown survives quoting.
 
 ## Read
 
 Repo id, Discussions state, the General category:
 
 ```sh
-gh api graphql -f owner=OWNER -f repo=REPO -f query='
+gh api graphql -f owner=REPO_OWNER -f repo=REPO -f query='
 query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
   id hasDiscussionsEnabled
   discussionCategories(first:25){nodes{id name}}
@@ -17,7 +17,7 @@ query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){
 The whole board:
 
 ```sh
-gh api graphql -f owner=OWNER -f repo=REPO -F number=N -f query='
+gh api graphql -f owner=REPO_OWNER -f repo=REPO -F number=N -f query='
 query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:$owner,name:$repo){
   discussion(number:$number){
     id title body url closed author{login}
