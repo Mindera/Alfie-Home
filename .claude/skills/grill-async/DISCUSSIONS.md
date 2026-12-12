@@ -1,6 +1,6 @@
 # Board operations
 
-`gh` has no discussion commands, so every board operation is `gh api graphql`. `OWNER` and `REPO` come from `gh repo view --json owner,name` or from the URL the owner passed. Write each body to a file and pass it with `-F body=@file`, so Markdown survives quoting.
+`gh` has no discussion commands, so every board operation is `gh api graphql`. `OWNER` and `REPO` come from `gh repo view --json owner,name -q '.owner.login, .name'` or from the URL the owner passed. Write each body to a file and pass it with `-F body=@file`, so Markdown survives quoting.
 
 ## Read
 
