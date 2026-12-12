@@ -30,7 +30,7 @@ The discussion body, rewritten on every run:
 
 ## How to take part
 
-Each comment below is one question with a recommended answer. Reply in its thread: "yes" accepts the recommendation, anything else disagrees, adds a fact, or asks back. A question stays open until a teammate replies. Any teammate starts the next round. A question in dispute is asked again under a new number; once that one is settled, it stays settled.
+Each comment below is one question with a recommended answer. Reply in its thread: "yes" accepts the recommendation, anything else disagrees, adds a fact, or asks back. A question stays open until a teammate replies. Start your reply with plain text: a comment that starts with 🤖 is read as the agent's. Any teammate starts the next round. A question in dispute is asked again under a new number; once that one is settled, it stays settled.
 
 ## Decisions so far
 
@@ -75,7 +75,7 @@ Done when every frontier question is a comment on the board and the source ticke
 An Advance run writes to the board alone.
 
 1. Read the body and every thread, and sort comments by **trust** (below).
-2. **Reopen** a settled question when a team reply was posted after its `✅ Settled` marker, or a team reply in any other thread contradicts its decision: take its line out of Decisions so far and treat it as in dispute. A re-asked question, once settled, stays settled: a later objection goes in your report.
+2. **Reopen** a settled question when a team reply posted after its `✅ Settled` marker disagrees with the decision or adds a fact that bears on it, or a team reply in any other thread contradicts its decision: take its line out of Decisions so far and treat it as in dispute. A re-asked question, once settled, stays settled: a later objection goes in your report.
 3. Judge each **open** question, meaning each question comment with no line in Decisions so far and no `↪️` reply of yours:
    - **Settled**: the thread holds a team reply and reached a conclusion. After a fact reply of yours, only a team reply later than the fact settles it. Reply in the thread with `🤖 ✅ Settled: <decision>` and add the line to Decisions so far.
    - **In dispute**: the replies disagree or leave the decision unclear. Post a fresh question under a new number that names both positions and recommends one, and reply in the old thread with `🤖 ↪️ Asked again as Q<n>`, which closes the old thread.
