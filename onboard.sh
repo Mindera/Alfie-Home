@@ -262,6 +262,13 @@ ssh_matches_gh() { [[ -n "$(ssh_login)" && "$(ssh_login)" == "$(gh_login)" ]]; }
 AGENT_CHOICES="claude codex cursor copilot gemini"
 FIRST_TASK="I'm new to Alfie and just ran onboard.sh. Confirm my setup against ONBOARDING.md (list the three most recently updated ALFMOB tickets as the Jira check), then take me through Get Started."
 
+# is_agent NAME: NAME is exactly one of AGENT_CHOICES.
+is_agent() {
+  local a
+  for a in $AGENT_CHOICES; do [[ "$1" == "$a" ]] && return 0; done
+  return 1
+}
+
 agent_name() {
   case "$1" in
     claude) echo "Claude Code" ;; codex) echo "Codex" ;; cursor) echo "Cursor" ;;
@@ -307,12 +314,12 @@ mcp_line() { printf '%s\n' "$MCP_LIST" | grep -E "^$1: " || true; }
 
 mcp_approved() {
   refresh_mcp
-  [[ -n "$(mcp_line figma)" && -n "$(mcp_line atlassian)" ]] &&
-    ! printf '%s\n%s\n' "$(mcp_line figma)" "$(mcp_line atlassian)" | grep -q 'Pending approval'
+  [[ -n "$(mcp_line figma-remote)" && -n "$(mcp_line atlassian)" ]] &&
+    ! printf '%s\n%s\n' "$(mcp_line figma-remote)" "$(mcp_line atlassian)" | grep -q 'Pending approval'
 }
 
 # Connected through the project server or an equivalent claude.ai connector.
-figma_connected() { refresh_mcp; printf '%s\n' "$MCP_LIST" | grep -qE '^(figma|claude\.ai Figma): .*✔ Connected'; }
+figma_connected() { refresh_mcp; printf '%s\n' "$MCP_LIST" | grep -qE '^(figma-remote|claude\.ai Figma): .*✔ Connected'; }
 atlassian_connected() { refresh_mcp; printf '%s\n' "$MCP_LIST" | grep -qE '^(atlassian|claude\.ai Atlassian[^:]*): .*✔ Connected'; }
 
 bootstrap_ready() { (cd "$HOME_DIR" && ./bootstrap.sh); }
@@ -342,10 +349,11 @@ node_in() {
 
 # Files git-secret encrypts in Alfie-iOS, all present once revealed.
 ios_secrets_revealed() {
-  local f
+  local f map="$HOME_DIR/Alfie-iOS/.gitsecret/paths/mapping.cfg"
+  [[ -s "$map" ]] || return 1
   while IFS= read -r f; do
     [[ -z "$f" || -f "$HOME_DIR/Alfie-iOS/$f" ]] || return 1
-  done < <(sed 's/:.*//' "$HOME_DIR/Alfie-iOS/.gitsecret/paths/mapping.cfg")
+  done < <(sed 's/:.*//' "$map")
 }
 
 studio_app() {
@@ -475,7 +483,8 @@ elif gh_signed_in; then
     step "Creating an SSH key at $key (pick a passphrase, or Enter for none)."
     ssh-keygen -t ed25519 -C "$(gh_login)@$(hostname -s)" -f "$key" || true
   fi
-  if gh ssh-key add "$key.pub" --title "Alfie $(hostname -s)" >/dev/null 2>&1; then
+  if confirm "Add $key.pub to $(gh_login)'s SSH keys on GitHub?" &&
+     gh ssh-key add "$key.pub" --title "Alfie $(hostname -s)" >/dev/null 2>&1; then
     ok "added $key.pub to $(gh_login) on GitHub"
   else
     pbcopy < "$key.pub" 2>/dev/null && note "copied $key.pub to the clipboard"
@@ -488,7 +497,8 @@ fi
 
 # ── 4 ─────────────────────────────────────────────────────────────────────
 stage "Clone the Alfie repos"
-if [[ "$(git -C "$HOME_DIR" remote get-url origin)" != "$HOME_REPO_SSH" ]] && ssh_matches_gh; then
+if [[ "$(git -C "$HOME_DIR" remote get-url origin)" != "$HOME_REPO_SSH" ]] && ssh_matches_gh &&
+   confirm "Switch this folder's git remote to SSH ($HOME_REPO_SSH)?"; then
   git -C "$HOME_DIR" remote set-url origin "$HOME_REPO_SSH"
   ok "Alfie-Home now pulls and pushes over SSH"
 fi
@@ -503,7 +513,7 @@ say "tool servers come with this folder and work with each of them."
 note "claude (Claude Code) · codex (Codex) · cursor (Cursor) · copilot (GitHub Copilot CLI) · gemini (Gemini CLI)"
 while :; do
   ask AGENT "Agent:" || exit 1
-  [[ " $AGENT_CHOICES " == *" $AGENT "* ]] && break
+  is_agent "$AGENT" && break
   warn "pick one of: $AGENT_CHOICES"
 done
 write_env AGENT "$AGENT"
@@ -547,21 +557,21 @@ say "The agent reads designs from Figma and tickets from Jira. Both tool servers
 say "with this folder; you sign in to each once."
 case "$AGENT" in
   claude)
-    if mcp_approved; then ok "Claude Code trusts this folder and its figma and atlassian servers"
+    if mcp_approved; then ok "Claude Code trusts this folder and its figma-remote and atlassian servers"
     else
       say "Claude Code opens here now. In it:"
       step "Trust this folder when asked."
-      step "Approve the figma and atlassian servers (no prompt? type /mcp to enable them)."
+      step "Approve the figma-remote and atlassian servers (no prompt? type /mcp to enable them)."
       step "Type /exit to come back to this wizard."
       pause "Press Enter to open Claude Code."
       (cd "$HOME_DIR" && claude) || true
-      until_ok "figma and atlassian approved (run claude here, then /mcp)" mcp_approved
+      until_ok "figma-remote and atlassian approved (run claude here, then /mcp)" mcp_approved
     fi
     if figma_connected; then ok "Figma connected"
     else
       step "Sign in to Figma in the browser with the account that has the Alfie files."
-      (cd "$HOME_DIR" && claude mcp login figma) || true
-      until_ok "Figma connected (run: claude mcp login figma)" figma_connected
+      (cd "$HOME_DIR" && claude mcp login figma-remote) || true
+      until_ok "Figma connected (run: claude mcp login figma-remote)" figma_connected
     fi
     if atlassian_connected; then ok "Atlassian connected"
     else
@@ -575,17 +585,17 @@ case "$AGENT" in
     pause "Press Enter to open Codex."
     (cd "$HOME_DIR" && codex) || true
     step "Sign in to Figma, then Atlassian, in the browser tabs that open."
-    (cd "$HOME_DIR" && codex mcp login figma) || true
+    (cd "$HOME_DIR" && codex mcp login figma-remote) || true
     (cd "$HOME_DIR" && codex mcp login atlassian) || true
     guided "Figma and Atlassian signed in in Codex" ;;
   cursor)
-    step "In Cursor, open Settings, then MCP: turn on figma and atlassian from this project."
+    step "In Cursor, open Settings, then MCP: turn on figma-remote and atlassian from this project."
     step "Sign in to each when Cursor asks (Figma: the account with the Alfie files; Atlassian: Mindera)."
     guided "Figma and Atlassian connected in Cursor" ;;
   copilot)
     say "Copilot opens here now. In it:"
     step "Trust this folder when asked."
-    step "Type /mcp and sign in to figma, then atlassian."
+    step "Type /mcp and sign in to figma-remote, then atlassian."
     step "Type /exit to come back to this wizard."
     pause "Press Enter to open Copilot."
     (cd "$HOME_DIR" && copilot) || true
@@ -593,7 +603,7 @@ case "$AGENT" in
   gemini)
     say "Gemini CLI opens here now. In it:"
     step "Sign in with Google if it asks, and trust this folder."
-    step "Type /mcp auth figma, sign in; then /mcp auth atlassian, sign in."
+    step "Type /mcp auth figma-remote, sign in; then /mcp auth atlassian, sign in."
     step "Type /quit to come back to this wizard."
     pause "Press Enter to open Gemini CLI."
     (cd "$HOME_DIR" && gemini) || true
@@ -625,8 +635,8 @@ else
       step "Install Xcode from the App Store (it is large: this can take a while)."
       until_ok "Xcode in /Applications" test -d /Applications/Xcode.app
     fi
-    if [[ -d /Applications/Xcode.app ]]; then
-      step "Selecting Xcode and accepting its licence: macOS asks for your password."
+    if [[ -d /Applications/Xcode.app ]] &&
+       confirm "Select /Applications/Xcode.app and accept its licence (sudo, asks for your Mac password)?"; then
       sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
       sudo xcodebuild -license accept || true
       sudo xcodebuild -runFirstLaunch || true
@@ -644,8 +654,10 @@ else
     note "Tip: drag each file into this window to paste its path."
     ask GPG_PUBLIC "Path to the public key (.gpg):" || exit 1
     ask GPG_PRIVATE "Path to the private key (.gpg):" || exit 1
-    gpg --import "$(clean_path "$GPG_PUBLIC")" "$(clean_path "$GPG_PRIVATE")" || true
-    (cd "$HOME_DIR/Alfie-iOS" && git secret reveal) || true
+    if confirm "Import both keys into your GPG keyring and decrypt Alfie-iOS's config?"; then
+      gpg --import "$(clean_path "$GPG_PUBLIC")" "$(clean_path "$GPG_PRIVATE")" || true
+      (cd "$HOME_DIR/Alfie-iOS" && git secret reveal) || true
+    fi
     until_ok "secret config decrypted (cd Alfie-iOS && git secret reveal)" ios_secrets_revealed
   fi
   note "First build: open Alfie-iOS/Alfie/Alfie.xcodeproj in Xcode, or ask the agent to verify."

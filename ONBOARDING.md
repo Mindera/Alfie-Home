@@ -35,7 +35,7 @@ git clone https://github.com/Mindera/Alfie-Home.git ~/Workspace/Alfie-Home
    Mindera org (GitHub.com, SSH; let it create and upload a key). Clone as above and run
    `./bootstrap.sh` until it reports `READY`.
 3. **Agent:** install it, sign in, open it in this folder and trust the folder. Then sign in to the
-   `figma` and `atlassian` tool servers (see the table below).
+   `figma-remote` and `atlassian` tool servers (see the table below).
 4. **Repos:** `./bootstrap.sh --deps` installs every repo's dependencies. Then each repo's README:
    `git secret reveal` in `Alfie-iOS` with the team's GPG keys, `cp .env.example .env` in
    `Alfie-BFF`, `cp .env.example .env.local` in `Alfie-Web`, Android Studio for `Alfie-Android`.
@@ -57,10 +57,17 @@ three most recently updated `ALFMOB` tickets and starts the `grill-with-docs` sk
 | Claude Code extras | `CLAUDE.md`, `.claude/skills`, `.claude/settings.json` | Links to `AGENTS.md` and `.agents/skills`; pre-approved read-only commands |
 
 How each agent opens here, signs in to the tool servers and runs a skill. Most of the flow's skills
-(`grill-with-docs`, `to-spec`, `implement`, `wayfinder`, …) only run when you start them yourself;
-the agent won't pick them on its own.
+(`grill-with-docs`, `to-spec`, `implement`, `wayfinder`, …) are marked to run only when you start
+them yourself: `disable-model-invocation` for Claude Code, `allow_implicit_invocation: false` in
+`agents/openai.yaml` for Codex.
 
-| Agent | Open it | Sign in to `figma` and `atlassian` | Start a skill |
+**Verified with Claude Code only.** The other agents read the same files, but nobody on the team
+has yet checked that they honour the manual-start marking, so `implement`, `to-tickets` or
+`triage` might start on their own and publish issues. Cursor and Copilot also read both
+`.agents/skills` and `.claude/skills` and may list every skill twice. If you use one of them, check
+both on a throwaway ticket first and add what you find here.
+
+| Agent | Open it | Sign in to `figma-remote` and `atlassian` | Start a skill |
 |---|---|---|---|
 | Claude Code | `claude` | `/mcp`, or `claude mcp login <name>` | `/grill-with-docs` |
 | Codex | `codex` (trust the folder) | `codex mcp login <name>` | `$grill-with-docs` |
@@ -68,8 +75,10 @@ the agent won't pick them on its own.
 | GitHub Copilot CLI | `copilot` | `/mcp` | Pick it from the agent's skill list |
 | Gemini CLI | `gemini` | `/mcp auth <name>` | Pick it from the agent's skill list |
 
-Claude Code only: if your claude.ai account already has the Figma or Atlassian connector, disable
-the project server in `/mcp` so the agent doesn't see every tool twice. Leave the
+Already have your own Figma or Atlassian server? A server you added yourself under the same name
+(`figma-remote` or `atlassian`) is overridden by this folder's one in sessions started here, so
+give yours another name. In Claude Code, if your claude.ai account has the Figma or Atlassian
+connector, disable the project server in `/mcp` so the agent doesn't see every tool twice. Leave the
 `mattpocock-skills` plugin uninstalled at user scope: this folder carries the same skills.
 
 ## Team Tips

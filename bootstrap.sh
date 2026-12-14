@@ -155,25 +155,111 @@ run_installs() {
   fi
 }
 
-# Every agent's tool-server file names each server in .mcp.json.
+# Every agent's tool-server file declares exactly the servers in .mcp.json, with
+# the same URLs, and .claude/settings.json enables exactly those. Prints
+# "PASS ..." / "FAIL ..." lines for report() to count.
+compare_servers() {
+  python3 - "$HOME_DIR" <<'PY'
+import json, re, sys
+home = sys.argv[1]
+
+def load_json(path):
+    with open(f"{home}/{path}") as f:
+        return json.load(f)
+
+def servers(path, key):
+    return {name: cfg.get(key) for name, cfg in load_json(path).get("mcpServers", {}).items()}
+
+def codex(path):
+    found, name = {}, None
+    with open(f"{home}/{path}") as f:
+        for line in f:
+            line = line.strip()
+            section = re.fullmatch(r"\[mcp_servers\.([^\]]+)\]", line)
+            if section:
+                name = section.group(1).strip('"')
+                found[name] = None
+            elif line.startswith("["):
+                name = None
+            elif name:
+                url = re.fullmatch(r'url\s*=\s*"([^"]*)"', line)
+                if url:
+                    found[name] = url.group(1)
+    return found
+
+def diff(want, got):
+    problems = []
+    for name in sorted(set(want) | set(got)):
+        if name not in got:
+            problems.append(f"missing {name}")
+        elif name not in want:
+            problems.append(f"extra {name} (not in .mcp.json)")
+        elif got[name] != want[name]:
+            problems.append(f"{name} points at {got[name]}, .mcp.json says {want[name]}")
+    return problems
+
+try:
+    want = servers(".mcp.json", "url")
+except Exception as e:
+    print(f"FAIL .mcp.json unreadable: {e}")
+    sys.exit()
+if not want:
+    print("FAIL .mcp.json declares no tool servers")
+    sys.exit()
+
+checks = [
+    (".cursor/mcp.json", lambda: servers(".cursor/mcp.json", "url")),
+    (".codex/config.toml", lambda: codex(".codex/config.toml")),
+    (".gemini/settings.json", lambda: servers(".gemini/settings.json", "httpUrl")),
+]
+names = " ".join(sorted(want))
+print(f"PASS .mcp.json declares {names}")
+for path, read in checks:
+    try:
+        problems = diff(want, read())
+    except Exception as e:
+        problems = [f"unreadable: {e}"]
+    print(f"FAIL {path}: " + "; ".join(problems) if problems else f"PASS {path} matches .mcp.json")
+
+try:
+    enabled = load_json(".claude/settings.json").get("enabledMcpjsonServers", [])
+    problems = diff({n: True for n in want}, {n: True for n in enabled})
+    print(f"FAIL .claude/settings.json enabledMcpjsonServers: " + "; ".join(problems) if problems
+          else "PASS .claude/settings.json enables exactly those servers")
+except Exception as e:
+    print(f"FAIL .claude/settings.json unreadable: {e}")
+
+try:
+    context = load_json(".gemini/settings.json").get("context", {}).get("fileName", [])
+    print("PASS .gemini/settings.json reads AGENTS.md" if "AGENTS.md" in context
+          else "FAIL .gemini/settings.json: context.fileName must include AGENTS.md")
+except Exception:
+    pass
+PY
+}
+
 check_servers() {
-  local servers f name missing
-  servers="$(sed -nE 's/^    "([a-z-]+)": \{$/\1/p' "$HOME_DIR/.mcp.json" 2>/dev/null)"
-  if [ -z "$servers" ]; then
-    fail ".mcp.json is missing or names no tool servers"
+  if ! command -v python3 >/dev/null 2>&1; then
+    fail "python3 is needed to compare the tool-server files (it comes with the Xcode command-line tools)"
     return
   fi
-  for f in .mcp.json .cursor/mcp.json .codex/config.toml .gemini/settings.json; do
-    missing=""
-    for name in $servers; do
-      grep -qE "(\"$name\"|mcp_servers\.$name\])" "$HOME_DIR/$f" 2>/dev/null || missing="$missing $name"
-    done
-    if [ -z "$missing" ]; then
-      pass "$f names the tool servers: $(echo $servers)"
-    else
-      fail "$f is missing tool server(s):$missing"
-    fi
-  done
+  local status line
+  while IFS= read -r line; do
+    status="${line%% *}"
+    if [ "$status" = PASS ]; then pass "${line#PASS }"; else fail "${line#FAIL }"; fi
+  done < <(compare_servers)
+}
+
+# Claude Code reads CLAUDE.md, and skips AGENTS.md wherever a CLAUDE.md sits at
+# or above it, so every AGENTS.md needs a CLAUDE.md link beside it.
+check_claude_link() {
+  local dir="$1" label="$2"
+  [ -f "$dir/AGENTS.md" ] || return 0
+  if [ -L "$dir/CLAUDE.md" ] && [ "$(readlink "$dir/CLAUDE.md")" = "AGENTS.md" ]; then
+    pass "$label CLAUDE.md links to AGENTS.md (Claude Code)"
+  else
+    fail "$label has AGENTS.md but no CLAUDE.md link: (cd $label && ln -sf AGENTS.md CLAUDE.md)"
+  fi
 }
 
 # owner/name from git@github.com:owner/name.git or https://github.com/owner/name.git
@@ -257,6 +343,11 @@ report() {
   else
     fail ".claude/skills must be a symlink to ../.agents/skills: ln -s ../.agents/skills .claude/skills"
   fi
+
+  check_claude_link "$HOME_DIR" "Alfie-Home"
+  while read -r path _; do
+    [ -d "$HOME_DIR/$path" ] && check_claude_link "$HOME_DIR/$path" "$path"
+  done < <(pointers)
 
   check_servers
 

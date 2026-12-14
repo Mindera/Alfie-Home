@@ -1,9 +1,11 @@
 {
   "context": {
-    "fileName": ["AGENTS.md"]
+    "fileName": [
+      "AGENTS.md"
+    ]
   },
   "mcpServers": {
-    "figma": {
+    "figma-remote": {
       "httpUrl": "https://mcp.figma.com/mcp"
     },
     "atlassian": {

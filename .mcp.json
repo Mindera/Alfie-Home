@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "figma": {
+    "figma-remote": {
       "type": "http",
       "url": "https://mcp.figma.com/mcp"
     },
