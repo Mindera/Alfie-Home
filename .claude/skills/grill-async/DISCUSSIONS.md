@@ -29,7 +29,7 @@ query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:
 }}'
 ```
 
-When a `hasNextPage` is true, repeat with `after:"<endCursor>"` on that `comments` or `replies` until everything is read.
+When a `hasNextPage` is true, the board was read in part, its first 100 comments or a thread's first 100 replies: say so in your report.
 
 ## Write
 
