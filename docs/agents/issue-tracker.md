@@ -13,7 +13,7 @@ lives before any tracker operation.
    rules. Link them by putting `Related: Mindera/<repo>#<n>` in each body.
 3. **Work in `Alfie-Mobile-Design-Tokens`**: it has no `docs/agents/issue-tracker.md`. Use plain
    GitHub issues on `Mindera/Alfie-Mobile-Design-Tokens` with the conventions below.
-4. **Work that changes only the Home Repo** (`bootstrap.sh`, `AGENTS.md`, `.claude/skills/`,
+4. **Work that changes only the Home Repo** (`bootstrap.sh`, `AGENTS.md`, `.agents/skills/`,
    `GLOSSARY-MAP.md`, `docs/agents/`): GitHub issues on `Mindera/Alfie-Home`, with no `Jira:` line.
 
 If it is unclear which repo the work changes, ask before publishing.

@@ -14,10 +14,21 @@ clone inside this folder, ignored by this repo's git.
 
 `./bootstrap.sh` clones every repo in this list that is missing.
 
-Before working in a repo, read its `CLAUDE.md`, or its `README.md` where it has none.
+Before working in a repo, read its `AGENTS.md`, or its `README.md` where it has none.
 
 To change a repo, create a branch worktree inside it and edit there, never in its main checkout:
 `git -C <repo> worktree add .claude/worktrees/<name> -b <branch>`.
+
+## Shared setup
+
+The team's skills are in `.agents/skills/` (`.claude/skills` links there for Claude Code). The
+Figma and Atlassian tool servers are in `.mcp.json`, with copies in each agent's own format:
+`.cursor/mcp.json`, `.codex/config.toml` and `.gemini/settings.json`.
+
+## Onboarding
+
+A teammate setting up their machine, or asking how the team works with the agent: follow
+`ONBOARDING.md`.
 
 ## Agent skills
 
