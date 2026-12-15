@@ -243,11 +243,15 @@ check_servers() {
     fail "python3 is needed to compare the tool-server files (it comes with the Xcode command-line tools)"
     return
   fi
-  local status line
+  # The macOS python3 stub exits without output until the command-line tools
+  # are installed, so no result at all is a failure too.
+  local status line seen=0
   while IFS= read -r line; do
+    seen=1
     status="${line%% *}"
     if [ "$status" = PASS ]; then pass "${line#PASS }"; else fail "${line#FAIL }"; fi
-  done < <(compare_servers)
+  done < <(compare_servers 2>/dev/null)
+  [ "$seen" = 1 ] || fail "python3 did not run, so the tool-server files were not compared (install the Xcode command-line tools: xcode-select --install)"
 }
 
 # Claude Code reads CLAUDE.md, and skips AGENTS.md wherever a CLAUDE.md sits at
