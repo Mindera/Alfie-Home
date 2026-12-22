@@ -14,7 +14,7 @@ lives before any tracker operation.
 3. **Work in `Alfie-Mobile-Design-Tokens`**: it has no `docs/agents/issue-tracker.md`. Use plain
    GitHub issues on `Mindera/Alfie-Mobile-Design-Tokens` with the conventions below.
 4. **Work that changes only the Home Repo** (`bootstrap.sh`, `AGENTS.md`, `.agents/skills/`,
-   `GLOSSARY-MAP.md`, `docs/agents/`): GitHub issues on `Mindera/Alfie-Home`, with no `Jira:` line.
+   `GLOSSARY-MAP.md`, `docs/agents/`): GitHub issues on `Mindera/Alfie-Home`.
 
 If it is unclear which repo the work changes, ask before publishing.
 
@@ -51,7 +51,13 @@ GitHub shares one number space across issues and PRs, so a bare `#42` may be eit
 ## When a skill says "publish to the issue tracker"
 
 Apply **Routing** first. Under rules 1 and 2, publish as the child repo's `issue-tracker.md` says.
-Under rules 3 and 4, create a GitHub issue.
+Under rules 3 and 4, create a GitHub issue. If a Jira ticket covers the work, start the body with a
+link to it, never the bare key:
+
+`Jira: [<key>](https://mindera.atlassian.net/browse/<key>)`
+
+Link any other key on that line, such as a parent ticket, the same way. With no Jira ticket, leave
+the line out.
 
 ## When a skill says "fetch the relevant ticket"
 
