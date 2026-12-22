@@ -1,0 +1,48 @@
+# Reports Jira tickets whose status disagrees with their GitHub issues. Never writes to Jira.
+# Rules and setup: scripts/jira-sync/README.md.
+name: Jira sync report
+
+on:
+  pull_request:
+    paths:
+      - scripts/jira-sync/**
+      - .github/workflows/jira-sync.yml
+  schedule:
+    - cron: "0 6 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/jira-sync
+
+  report:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.JIRA_SYNC_GITHUB_TOKEN }}
+      JIRA_EMAIL: ${{ secrets.JIRA_SYNC_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_SYNC_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # This log is public and Alfie-BFF and Alfie-Web are private, so never pass --details here.
+      - name: Report
+        shell: bash
+        run: |
+          if [[ -z "$GH_TOKEN" || -z "$JIRA_EMAIL" || -z "$JIRA_API_TOKEN" ]]; then
+            echo "::warning::No report: the JIRA_SYNC_* secrets are not set. See scripts/jira-sync/README.md."
+            exit 0
+          fi
+          python3 scripts/jira-sync/jira_sync.py | tee -a "$GITHUB_STEP_SUMMARY"

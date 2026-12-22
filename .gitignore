@@ -14,6 +14,9 @@
 !/bootstrap.sh
 !/onboard.sh
 
+!/.github/
+!/scripts/
+
 !/docs/
 /docs/*
 !/docs/agents/
@@ -40,3 +43,4 @@
 .env
 .env.*
 .DS_Store
+__pycache__/

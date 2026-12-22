@@ -37,6 +37,7 @@ Alfie-Home/
 ├── .claude/settings.json         Claude Code: pre-approved read-only commands
 ├── onboard.sh                    the interactive setup wizard for a new team member
 ├── bootstrap.sh                  clones the missing repos and reports readiness
+├── scripts/jira-sync/            reports Jira tickets that disagree with their GitHub issues
 │
 ├── Alfie-iOS/                    each of these is its own git clone,
 ├── Alfie-Android/                ignored by this repo
