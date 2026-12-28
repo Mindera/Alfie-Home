@@ -23,13 +23,23 @@ query($owner:String!,$repo:String!,$number:Int!){viewer{login} repository(owner:
     id title body url closed author{login}
     comments(first:100){pageInfo{hasNextPage endCursor} nodes{
       id url body createdAt author{login} authorAssociation
-      replies(first:100){pageInfo{hasNextPage endCursor} nodes{body createdAt author{login} authorAssociation}}
+      reactions(content:THUMBS_UP,first:20){nodes{createdAt user{login}}}
+      replies(first:100){pageInfo{hasNextPage endCursor} nodes{
+        body createdAt author{login} authorAssociation
+        reactions(content:THUMBS_UP,first:20){nodes{createdAt user{login}}}
+      }}
     }}
   }
 }}'
 ```
 
 When a `hasNextPage` is true, the board was read in part, its first 100 comments or a thread's first 100 replies: say so in your report.
+
+A 👍 carries a login and no `authorAssociation`. Its login is team when a comment on the board shows it with a team association, or when this prints `admin`, `maintain` or `write`:
+
+```sh
+gh api repos/REPO_OWNER/REPO/collaborators/LOGIN/permission -q .permission
+```
 
 ## Write
 
