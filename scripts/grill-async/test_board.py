@@ -1,12 +1,18 @@
 import os
+import re
 import subprocess
 import unittest
 
-from github_stand_in import ISSUE_COMMENT, NEW_BOARD, GitHub, thumbs
+from github_stand_in import ISSUE_COMMENT, NEW_BOARD, SKILL_DIR, GitHub, thumbs
 
-SCRIPT = os.path.join(os.path.dirname(__file__), "..", "..", ".agents", "skills", "grill-async", "board.sh")
+SCRIPT = os.path.join(SKILL_DIR, "board.sh")
 BOARD = "https://github.com/Mindera/Alfie-Home/discussions/19"
 EARLIER = "2026-12-01T00:00:00Z"
+
+
+def stamp_in_the_skill_text():
+    with open(os.path.join(SKILL_DIR, "SKILL.md")) as skill:
+        return re.search(r"^Version stamp: `(.+)`", skill.read(), re.MULTILINE).group(1)
 
 
 class BoardTest(unittest.TestCase):
@@ -15,6 +21,9 @@ class BoardTest(unittest.TestCase):
         self.addCleanup(self.github.stop)
 
     def run_board(self, *args):
+        return self.run_unstamped("--stamp", stamp_in_the_skill_text(), *args)
+
+    def run_unstamped(self, *args):
         done = subprocess.run(["bash", SCRIPT, *args], env=self.github.env, capture_output=True,
                               text=True, timeout=120)
         return done.returncode, done.stdout, done.stderr
@@ -35,6 +44,84 @@ class BoardTest(unittest.TestCase):
         first = next(i for i, line in enumerate(lines) if line.startswith(start))
         rest = [i for i in range(first + 1, len(lines)) if lines[i] and not lines[i].startswith(" ")]
         return "\n".join(lines[first:rest[0] if rest else len(lines)])
+
+
+class VersionStamp(BoardTest):
+    def assert_told_to_load_the_skill_again(self, *args):
+        self.github.open_board()
+        code, out, err = self.run_unstamped(*args)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("load the skill again", err.lower())
+        self.assertNotIn(stamp_in_the_skill_text(), out + err)
+        self.assertEqual(self.github.requests, 0)
+
+    def test_a_command_without_the_stamp_is_refused(self):
+        self.assert_told_to_load_the_skill_again("settle", BOARD, "Q3", "B")
+
+    def test_a_command_with_a_wrong_stamp_is_refused(self):
+        self.assert_told_to_load_the_skill_again("--stamp", "2026-01-01a", "read", BOARD)
+        self.assert_told_to_load_the_skill_again("read", BOARD, "--stamp", "")
+
+    def test_the_stamp_of_the_skill_text_is_accepted(self):
+        self.assertIn("Q1 settled", self.ok("read", BOARD))
+
+
+class StaleSkillFolder(BoardTest):
+    SETTLE = ("settle", BOARD, "Q21", "B")
+
+    def setUp(self):
+        super().setUp()
+        self.github.open_board()
+        self.github.comment("Yes", login="percy-ng", under=self.github.ask(21))
+
+    def assert_stopped_with_the_fix(self, *args):
+        err = self.refused(*args)
+        self.assertIn("origin/main", err)
+        self.assertRegex(err, r"(?m)^    git -C \S.* pull$")
+        return err
+
+    def test_a_folder_behind_main_stops_every_command_with_the_fix(self):
+        self.github.skill_files["SKILL.md"] += "\nA rule added on main.\n"
+        self.assert_stopped_with_the_fix(*self.SETTLE)
+        self.assert_stopped_with_the_fix("read", BOARD)
+        self.assert_stopped_with_the_fix("--dry-run", *self.SETTLE)
+        self.assert_stopped_with_the_fix(*Start.ARGS)
+
+    def test_a_file_only_on_main_or_only_in_the_folder_is_stale_too(self):
+        self.github.skill_files["agents/new.yaml"] = "added: on main\n"
+        self.assert_stopped_with_the_fix(*self.SETTLE)
+        del self.github.skill_files["agents/new.yaml"], self.github.skill_files["agents/openai.yaml"]
+        self.assert_stopped_with_the_fix(*self.SETTLE)
+
+    def test_a_folder_that_matches_main_runs(self):
+        self.assertIn("Posted reply in Q21", self.ok(*self.SETTLE))
+        self.assertEqual(self.github.skill_checks, [{"owner": "Mindera", "repo": "Alfie-Home",
+                                                     "expression": "main:.agents/skills/grill-async"}])
+
+    def test_an_unreachable_github_stops_the_command_and_writes_nothing(self):
+        self.github.unreachable()
+        code, out, err = self.run_board(*self.SETTLE)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("could not be reached", err)
+        self.assertIn("Nothing was read or posted", err)
+        self.assertRegex(err, r"(?m)^    gh auth status$")
+        self.assertEqual(self.github.writes, [])
+
+    def test_a_check_github_cannot_answer_stops_the_command_too(self):
+        self.github.skill_check_fails = True
+        code, out, err = self.run_board(*self.SETTLE)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(self.github.writes, [])
+
+    def test_dev_lets_a_differing_folder_run_and_the_output_names_it(self):
+        self.github.skill_files["board.sh"] += "\n"
+        out = self.ok("--dev", *self.SETTLE)
+        self.assertIn("Dev run (--dev)", out.split("\n")[0])
+        self.assertIn("Posted reply in Q21", out)
+        self.assertIn("Dev run (--dev)", self.ok("read", BOARD, "--dev").split("\n")[0])
+
+    def test_dev_on_a_folder_that_matches_main_is_not_a_dev_run(self):
+        self.assertNotIn("Dev run", self.ok("--dev", "read", BOARD))
 
 
 class Read(BoardTest):

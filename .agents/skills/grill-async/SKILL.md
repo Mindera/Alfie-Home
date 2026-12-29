@@ -17,6 +17,11 @@ The board is the session's only state: every run rebuilds the design tree from `
 
 Every read and write of a board goes through [`board.sh`](board.sh), beside this file. It owns the board's format and every GitHub call: question numbers, markers, the lists in the body, who is team. You bring the judgement and pass it as arguments. `board.sh --help` lists each command's arguments.
 
+Version stamp: `2026-12-29a`
+
+- Pass the version stamp to every command as `--stamp <stamp>`. It shows you work from this text as it is now. When a command answers "load the skill again", read this file again in full and take the stamp from it.
+- Every command first compares this folder with `origin/main`. When they differ, or GitHub cannot be reached for the comparison, it stops with nothing read or posted: end the run and give the driver its message, with the command it prints.
+- `--dev` lets a folder that differs run, for trying a skill change before it merges. Pass it when the driver's arguments hold `--dev`, and repeat the script's `Dev run` line in your report.
 - Name a question by its number, `Q7`.
 - Pass long or multi-line text as `@<path>` to a file you wrote.
 - `--dry-run` on any command shows each post without sending it.

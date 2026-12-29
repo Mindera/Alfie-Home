@@ -3,9 +3,12 @@
 # Needs only `gh`. All JSON work rides on `gh --jq`, so the script holds no other tool.
 set -euo pipefail
 
+# Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
+STAMP="2026-12-29a"
+
 usage() {
   cat <<'EOF'
-Usage: board.sh [--dry-run] <command> ...
+Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
 
   read <board>
   start <owner/repo> --title <t> --topic <text> --context <text> [--waiting <text>] [--source <ticket>]
@@ -22,6 +25,9 @@ Usage: board.sh [--dry-run] <command> ...
 
 <board> is a discussion URL or <owner/repo>#<number>. A question is named by its number, Q7.
 A text value of @<path> is read from that file. --dry-run shows each post without sending it.
+--stamp takes the version stamp written in SKILL.md, beside this script.
+Every command first compares this folder with origin/main of Mindera/Alfie-Home and stops when
+they differ. --dev lets a differing folder run, to try a skill change before it merges.
 Exit codes: 0 done, 1 GitHub failed, 2 refused.
 EOF
 }
@@ -230,7 +236,7 @@ def source_ticket:
 def resolution($docs):
   ["🤖 **Resolution** of the grilling session [\(.board.title | ltrimstr("Grilling: "))](\(.board.url)).",
    "**Decisions**", (.questions | decisions | or_else("None.")),
-   "**Follow-ups**", (arg("FOLLOW_UPS") // "" | split("\u001e") | map(select(length > 0) | "- " + strip) | join("\n") | or_else("None.")),
+   "**Follow-ups**", (arg("FOLLOW_UPS") // "" | split([30] | implode) | map(select(length > 0) | "- " + strip) | join("\n") | or_else("None.")),
    "**Docs**: " + $docs]
   | join("\n\n");
 
@@ -330,6 +336,49 @@ REPO_QUERY='query($owner:String!,$repo:String!){
   repository(owner:$owner,name:$repo){
     id hasDiscussionsEnabled discussionCategories(first:25){nodes{id name}}
     discussions(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{title url}}}}'
+
+FOLDER_QUERY='query($owner:String!,$repo:String!,$expression:String!){repository(owner:$owner,name:$repo){
+  object(expression:$expression){... on Tree{entries{name object{...F ... on Tree{entries{name object{...F}}}}}}}}}
+fragment F on Blob{text}'
+
+FOLDER_JQ='
+def files($dir):
+  .entries[]? | ($dir + .name) as $path
+  | if .object.entries then .object | files($path + "/") else "\($path | @base64) \(.object.text // "" | @base64)" end;
+.data.repository.object // {} | files("")'
+
+folder_matches_main() {
+  local files path text
+  files=$(gh api graphql -f owner=Mindera -f repo=Alfie-Home -f expression="main:.agents/skills/grill-async" \
+    -f query="$FOLDER_QUERY" --jq "$FOLDER_JQ" 2>"$WORK/error" </dev/null) ||
+    die 1 "GitHub could not be reached to compare the skill folder with origin/main. Nothing was read or posted. $(cat "$WORK/error")
+See what is wrong with:
+
+    gh auth status"
+  mkdir "$WORK/main"
+  while read -r path text; do
+    [ -n "$path" ] || continue
+    path=$WORK/main/$(decode "$path")
+    mkdir -p "$(dirname "$path")"
+    decode "$text" >"$path"
+  done <<<"$files"
+  diff -r -x .DS_Store "$WORK/main" "$SKILL_DIR" >/dev/null 2>&1
+}
+
+stop_when_stale() {
+  local checkout
+  folder_matches_main && return 0
+  if [ -n "$DEV" ]; then
+    echo "Dev run (--dev): the skill folder differs from origin/main, so this run used unmerged rules. Say so in your report."
+    return 0
+  fi
+  checkout=$(git -C "$SKILL_DIR" rev-parse --show-toplevel 2>/dev/null) || checkout="<your Alfie-Home checkout>"
+  die 2 "The skill folder $SKILL_DIR differs from origin/main of Mindera/Alfie-Home, so its rules may be old. Nothing was read or posted. Bring it up to date with:
+
+    git -C $checkout pull
+
+Then load the skill again."
+}
 
 parse_board() {
   local ref=${1:-}
@@ -574,12 +623,19 @@ need() {
 }
 
 DRY_RUN=""
+DEV=""
+GIVEN_STAMP=""
 COMMAND=""
 POSITIONAL=()
 GA_FOLLOW_UPS=""
 while [ $# -gt 0 ]; do
   case $1 in
     --dry-run) DRY_RUN=1 ;;
+    --dev) DEV=1 ;;
+    --stamp)
+      GIVEN_STAMP=${2:-}
+      [ $# -lt 2 ] || shift
+      ;;
     -h | --help)
       usage
       exit 0
@@ -599,6 +655,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 export GA_FOLLOW_UPS
+
+SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+[ "$GIVEN_STAMP" = "$STAMP" ] ||
+  die 2 "Load the skill again: this command did not carry the current version stamp of /grill-async. Read $SKILL_DIR/SKILL.md in full, follow it, and pass the stamp it names as --stamp. Nothing was read or posted."
+stop_when_stale
 
 case $COMMAND in
   read | ask | fact | propose | settle | reask | reopen | summary | context | close | finish) ;;

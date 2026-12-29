@@ -13,9 +13,32 @@ import threading
 from http.server import BaseHTTPRequestHandler
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "alfie-home-19.json")
+SKILL_DIR = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "..", ".agents", "skills", "grill-async"))
 NOW = "2027-01-05T09:00:00Z"
 ISSUE_COMMENT = "https://github.com/Mindera/Alfie-Home/issues/39#issuecomment-1"
 NEW_BOARD = "https://github.com/Mindera/Alfie-Home/discussions/77"
+
+
+def skill_folder():
+    files = {}
+    for folder, _, names in os.walk(SKILL_DIR):
+        for name in names:
+            path = os.path.join(folder, name)
+            with open(path) as file:
+                files[os.path.relpath(path, SKILL_DIR)] = file.read()
+    return files
+
+
+def tree(files):
+    entries = {}
+    for path, text in files.items():
+        name, _, rest = path.partition("/")
+        if rest:
+            entries.setdefault(name, {})[rest] = text
+        else:
+            entries[name] = text
+    return {"entries": [{"name": name, "object": tree(of) if isinstance(of, dict) else {"text": of}}
+                        for name, of in entries.items()]}
 
 
 def thumbs(*logins, at=NOW):
@@ -34,8 +57,12 @@ class GitHub:
         self.issue_comments = []
         self.recent_discussions = []
         self.writes = []
+        self.requests = 0
+        self.skill_checks = []
         self.fail_next_write = None
         self.reads_fail = False
+        self.skill_files = skill_folder()
+        self.skill_check_fails = False
         self._ids = 0
 
         self.dir = tempfile.mkdtemp(prefix="gh", dir="/tmp")
@@ -47,9 +74,15 @@ class GitHub:
         self.server = socketserver.UnixStreamServer(f"{self.dir}/sock", self._handler())
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
+    def unreachable(self):
+        if self.server:
+            self.server.shutdown()
+            self.server.server_close()
+            os.remove(f"{self.dir}/sock")
+            self.server = None
+
     def stop(self):
-        self.server.shutdown()
-        self.server.server_close()
+        self.unreachable()
         shutil.rmtree(self.dir, ignore_errors=True)
 
     @property
@@ -113,6 +146,11 @@ class GitHub:
             return self._write({"write": "board", **variables},
                                lambda: self.recent_discussions.insert(0, created),
                                lambda _: {"createDiscussion": {"discussion": created}})
+        if "object(expression:" in query:
+            if self.skill_check_fails:
+                return None
+            self.skill_checks.append(variables)
+            return {"repository": {"object": tree(self.skill_files)}}
         if self.reads_fail:
             return None
         if "node(id:" in query:
@@ -157,6 +195,7 @@ class GitHub:
             def answer(self, payload=None):
                 length = int(self.headers.get("Content-Length") or 0)
                 request = json.loads(self.rfile.read(length)) if length else {}
+                github.requests += 1
                 if self.path == "/graphql":
                     data = github._graphql(request["query"], request.get("variables") or {})
                     data = data and {"data": data}

@@ -1,4 +1,5 @@
-# Tests the /grill-async board script against a saved copy of a real board. Never touches GitHub.
+# Tests the /grill-async board script against a saved copy of a real board, and checks that a change to
+# the skill raised its version stamp. Never touches GitHub.
 name: grill-async board script
 
 on:
@@ -20,4 +21,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          fetch-depth: 0
       - run: python3 -m unittest discover -s scripts/grill-async
+      - name: The version stamp is raised when a skill file changed
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 scripts/grill-async/check_stamp.py "$BASE"
