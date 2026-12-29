@@ -1,0 +1,23 @@
+# Tests the /grill-async board script against a saved copy of a real board. Never touches GitHub.
+name: grill-async board script
+
+on:
+  pull_request:
+    paths:
+      - .agents/skills/grill-async/**
+      - scripts/grill-async/**
+      - .github/workflows/grill-async.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s scripts/grill-async

@@ -1,0 +1,180 @@
+"""A local GitHub for the board script's tests, loaded with a saved copy of a real board.
+
+The real `gh` talks to it: GH_HOST=github.localhost makes gh use plain HTTP, and the
+http_unix_socket setting sends that HTTP to this server.
+"""
+import json
+import os
+import re
+import shutil
+import socketserver
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler
+
+FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "alfie-home-19.json")
+NOW = "2027-01-05T09:00:00Z"
+ISSUE_COMMENT = "https://github.com/Mindera/Alfie-Home/issues/39#issuecomment-1"
+NEW_BOARD = "https://github.com/Mindera/Alfie-Home/discussions/77"
+
+
+def thumbs(*logins, at=NOW):
+    return {"pageInfo": {"hasNextPage": False},
+            "nodes": [{"createdAt": at, "user": {"login": login}} for login in logins]}
+
+
+class GitHub:
+    def __init__(self):
+        with open(FIXTURE) as fixture:
+            saved = json.load(fixture)["data"]
+        self.viewer = saved["viewer"]["login"]
+        self.repository = saved["repository"]
+        self.board = self.repository["discussion"]
+        self.permissions = {}
+        self.issue_comments = []
+        self.recent_discussions = []
+        self.writes = []
+        self.fail_next_write = None
+        self.reads_fail = False
+        self._ids = 0
+
+        self.dir = tempfile.mkdtemp(prefix="gh", dir="/tmp")
+        with open(os.path.join(self.dir, "config.yml"), "w") as config:
+            config.write(f"http_unix_socket: {self.dir}/sock\n")
+        self.env = {"PATH": os.environ["PATH"], "HOME": self.dir, "GH_CONFIG_DIR": self.dir,
+                    "GH_HOST": "github.localhost", "GH_TOKEN": "none", "GH_ENTERPRISE_TOKEN": "none",
+                    "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
+        self.server = socketserver.UnixStreamServer(f"{self.dir}/sock", self._handler())
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def stop(self):
+        self.server.shutdown()
+        self.server.server_close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    @property
+    def threads(self):
+        return self.board["comments"]["nodes"]
+
+    def thread(self, number):
+        return next(t for t in self.threads if t["body"].startswith(f"🤖 ❓ **Q{number}**"))
+
+    def open_board(self):
+        self.board["closed"], self.board["stateReason"] = False, None
+
+    def comment(self, body, login=None, association="MEMBER", at=NOW, under=None):
+        self._ids += 1
+        node = {"id": f"DC_new{self._ids}", "body": body, "createdAt": at,
+                "url": f"{self.board['url']}#discussioncomment-new{self._ids}",
+                "author": {"login": login or self.viewer}, "authorAssociation": association,
+                "reactions": thumbs()}
+        if under is None:
+            node["replies"] = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []}
+            self.threads.append(node)
+        else:
+            under["replies"]["nodes"].append(node)
+        return node
+
+    def ask(self, number, title="A new question", at=NOW):
+        return self.comment(f"🤖 ❓ **Q{number}** - **{title}**: which way?\n\n➡️ The first way.", at=at)
+
+    def posts(self):
+        return [w for w in self.writes if w["write"] in ("question", "reply")]
+
+    def _page(self, nodes, size, after):
+        start = int(after) if after else 0
+        end = start + size
+        return {"pageInfo": {"hasNextPage": end < len(nodes), "endCursor": str(end)},
+                "nodes": nodes[start:end]}
+
+    def _thread_page(self, thread, size, after=None):
+        return {**thread, "replies": self._page(thread["replies"]["nodes"], size, after)}
+
+    def _graphql(self, query, variables):
+        size = lambda field: int(re.search(field + r"\(first:(\d+)", query).group(1))
+        if "addDiscussionComment" in query:
+            parent = variables.get("replyToId")
+            under = next(t for t in self.threads if t["id"] == parent) if parent else None
+            return self._write({"write": "reply" if parent else "question", "under": parent,
+                                "body": variables["body"]},
+                               lambda: self.comment(variables["body"], under=under),
+                               lambda node: {"addDiscussionComment": {"comment": node}})
+        if "updateDiscussion" in query:
+            return self._write({"write": "body", "body": variables["body"]},
+                               lambda: self.board.update(body=variables["body"]),
+                               lambda _: {"updateDiscussion": {"discussion": {"id": self.board["id"]}}})
+        if "closeDiscussion" in query:
+            return self._write({"write": "close", "reason": re.search(r"reason:(\w+)", query).group(1)},
+                               lambda: self.board.update(closed=True, stateReason="RESOLVED"),
+                               lambda _: {"closeDiscussion": {"discussion": {"closed": True}}})
+        if "createDiscussion" in query:
+            created = {"id": "D_new", "number": 77, "title": variables["title"], "body": variables["body"],
+                       "url": NEW_BOARD}
+            return self._write({"write": "board", **variables},
+                               lambda: self.recent_discussions.insert(0, created),
+                               lambda _: {"createDiscussion": {"discussion": created}})
+        if self.reads_fail:
+            return None
+        if "node(id:" in query:
+            thread = next(t for t in self.threads if t["id"] == variables["id"])
+            return {"node": self._thread_page(thread, size("replies"), variables.get("endCursor"))}
+        if "discussion(number:" in query:
+            page = self._page(self.threads, size("comments"), variables.get("endCursor"))
+            page["nodes"] = [self._thread_page(t, size("replies")) for t in page["nodes"]]
+            return {"viewer": {"login": self.viewer},
+                    "repository": {"discussion": {**self.board, "comments": page}}}
+        if "discussionCategories" in query:
+            return {"viewer": {"login": self.viewer},
+                    "repository": {**self.repository, "discussion": None,
+                                   "discussions": {"nodes": self.recent_discussions}}}
+        return {"viewer": {"login": self.viewer}}
+
+    def _write(self, record, apply, answer):
+        failure, self.fail_next_write = self.fail_next_write, None
+        if failure == "lost":
+            return None
+        self.writes.append(record)
+        result = apply()
+        return None if failure == "landed" else answer(result)
+
+    def _rest(self, method, path, payload):
+        permission = re.fullmatch(r"/repos/[^/]+/[^/]+/collaborators/([^/]+)/permission", path)
+        if permission:
+            level = self.permissions.get(permission.group(1), "none")
+            return level and {"permission": level}
+        comments = re.fullmatch(r"/repos/([^/]+/[^/]+)/issues/(\d+)/comments", path.split("?")[0])
+        if comments and method == "GET":
+            return [c for c in self.issue_comments if c["issue"] == "#".join(comments.groups())]
+        if comments:
+            return self._write({"write": "issue comment", "issue": "#".join(comments.groups()),
+                                "body": payload["body"]},
+                               lambda: self.issue_comments.append({**self.writes[-1], "html_url": ISSUE_COMMENT}),
+                               lambda _: {"html_url": ISSUE_COMMENT})
+        return None
+
+    def _handler(github):
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self, payload=None):
+                length = int(self.headers.get("Content-Length") or 0)
+                request = json.loads(self.rfile.read(length)) if length else {}
+                if self.path == "/graphql":
+                    data = github._graphql(request["query"], request.get("variables") or {})
+                    data = data and {"data": data}
+                else:
+                    data = github._rest(self.command, self.path, request)
+                body = json.dumps(data if data is not None else {"message": "Something went wrong"}).encode()
+                self.send_response(200 if data is not None else 502)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = answer
+
+            def address_string(self):
+                return "local"
+
+            def log_message(self, *args):
+                pass
+
+        return Handler
