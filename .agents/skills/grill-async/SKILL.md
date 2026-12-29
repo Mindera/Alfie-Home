@@ -17,7 +17,7 @@ The board is the session's only state: every run rebuilds the design tree from `
 
 Every read and write of a board goes through [`board.sh`](board.sh), beside this file. It owns the board's format and every GitHub call: question numbers, markers, the lists in the body, who is team. You bring the judgement and pass it as arguments. `board.sh --help` lists each command's arguments.
 
-Version stamp: `2026-12-29d`
+Version stamp: `2026-12-29e`
 
 - Pass the version stamp to every command as `--stamp <stamp>`. It shows you work from this text as it is now. When a command answers "load the skill again", read this file again in full and take the stamp from it.
 - Every command first compares this folder with `origin/main`. When they differ, or GitHub cannot be reached for the comparison, it stops with nothing read or posted: end the run and give the driver its message, with the command it prints.
@@ -29,7 +29,8 @@ Version stamp: `2026-12-29d`
 
 | Command | Use it to |
 | --- | --- |
-| `read` | open every run on a board, with the driver's other arguments behind the board; get the state of the board: each question as open, settled, asked again or withdrawn, its replies and 👍 marked team, agent or outsider, the teammates who took part and the facts in each open question, each team comment outside the questions as `C<k>`, and what is NEW since the last run |
+| `read` | open every run on a board, with the driver's other arguments behind the board. It starts the run's **round** and prints the state of the board: each question as open, settled, asked again or withdrawn; an open thread in full, with its replies and 👍 marked team, agent or outsider, the teammates who took part and its facts; a closed thread as one line, or in full when a team reply or 👍 is newer than its closing marker; each team comment outside the questions as `C<k>`; and what is NEW since the last run |
+| `read --all`, `read Q<n>` | print every thread, or that one, in full, when you need a closed thread's detail. They start no round |
 | `where` | learn the host repo of a new board, and whether a board may start there, before any exploring |
 | `start` | create the board from Topic and Context, and link it from a GitHub source ticket |
 | `ask` | post one question with your recommended answer; the script numbers it. `--from C<k>` asks a team comment as that question |
@@ -37,10 +38,10 @@ Version stamp: `2026-12-29d`
 | `propose` | reply in a thread with one wording of the decision for the team to back |
 | `settle` | close a thread with its one-line decision; refused until N teammates took part |
 | `reask` | ask a question again under a new number, with the old thread's facts put into it, and close the old thread |
-| `reopen` | put a settled or withdrawn question back to open |
+| `reopen` | put a settled or withdrawn question back to open; a hidden thread is shown again first |
 | `withdraw` | close a thread whose question no longer matters, on a teammate's reply "withdraw" |
 | `summary` | post the 🏁 summary of every decision |
-| `context` | rewrite Topic, Context or Waiting in the body, set `--agreements`, and bring the counts under Open up to date |
+| `context` | end an Advance run: rewrite Topic, Context or Waiting in the body, bring the counts under Open up to date, and hide each thread that closed 3 rounds ago and stayed quiet |
 | `close` | close the board as resolved |
 | `finish` | post the resolution as the last comment on the board and on a GitHub source ticket, then close the board; a wayfinder source ticket is closed too, with its line added to the map |
 
@@ -69,10 +70,10 @@ Done when every frontier question is on the board. Report the board URL for the 
 
 An Advance run writes to the board alone.
 
-1. Take the board from the `read` that picked this branch. Its marks are the **trust** rule below, and its counts are the **agreements** rule.
+1. Take the board from the `read` that picked this branch. Its marks are the **trust** rule below, and its counts are the **agreements** rule. That `read` started this run's round, so every later look at the board in this run is `read <board> Q<n>` or `read <board> --all`.
 2. `withdraw` each open question whose thread holds a team reply that says "withdraw" and nothing else. The script checks who may: the teammate who started the board, or the one whose comment became the question. When it refuses, the question stays open and the refusal goes in your report. `reopen` a withdrawn question when a team reply landed in its thread after it was withdrawn. Withdrawing is the only way a question closes without N.
 3. `ask --from C<k>` for every team comment `read` lists as "not yet asked as a question", whatever it says: word what it raises as a question with your recommended answer. When the comment states an answer, add `--backs <that answer>`: its author then counts as one teammate for it. From there it is a question like any other.
-4. `reopen` a settled question when a team reply posted after it settled disagrees with the decision or adds a fact that bears on it, or a team reply in any other thread contradicts its decision. It is then in dispute. A re-asked question, once settled, stays settled: a later objection goes in your report. A team reply in the 🏁 summary's thread that raises something new is one more question for the frontier.
+4. A closed thread that `read` printed in full has a team reply or 👍 newer than its closing marker: judge it here. `reopen` a settled question when a team reply posted after it settled disagrees with the decision or adds a fact that bears on it, or a team reply in any other thread contradicts its decision. It is then in dispute. A re-asked question, once settled, stays settled: a later objection goes in your report. A team reply in the 🏁 summary's thread that raises something new is one more question for the frontier.
 5. Judge each open question by the **agreements** rule:
    - **Settled**: N teammates back the same answer. `settle` it with that answer as the decision in one line.
    - **In dispute**: teammates back different answers. `reask` it with a body that names each position and who holds it, and recommends one. The new question needs the same N.
@@ -80,11 +81,12 @@ An Advance run writes to the board alone.
    - **Needs a fact**: someone asked what the code or the environment does, or asked for research. Find it, post it with `fact`, and leave the question open for this round. The answer lives on the board alone.
    - **Out of facts**: `read` shows `facts: 2 of 2` and the team still does not agree. `reask` it with a fresh recommendation that weighs both facts; the script puts the facts into the new question.
    - **Waiting**: fewer than N teammates back an answer. Leave the question open.
-6. Recompute the frontier from the settled decisions and `ask` it. Then run `context`, with any change to Waiting or Context the round uncovered: it also brings each open question's count under Open up to date.
+6. Recompute the frontier from the settled decisions and `ask` it.
 7. When the frontier is empty and no question is open, do a **spec dry run**: read [`/to-spec`](../to-spec/SKILL.md) and list what it would have to decide alone from Decisions so far, the test seam included. Each item is one more question for the frontier.
 8. When the dry run finds nothing and `read` shows no 🏁 summary, or one older than the latest decision, post it with `summary`. The 🏁 summary needs no agreement of its own.
+9. End the run with `context`, with any change to Waiting or Context the round uncovered. It brings each open question's count under Open up to date and hides the threads that closed 3 rounds ago, each still listed under Decisions so far.
 
-Done when every open question has been judged, the body's Open and Waiting match the board, and, with no question left open, the dry run's questions are asked or the 🏁 summary matches the decisions. Report what settled, what was withdrawn, what was asked again, the new question numbers, each open question with its `k of N` and the teammates still to answer, team replies that landed in a thread already asked again, and the outsider comments `read` printed.
+Done when every open question has been judged, `context` ended the run, and, with no question left open, the dry run's questions are asked or the 🏁 summary matches the decisions. Report what settled, what was withdrawn, what was asked again, the new question numbers, each open question with its `k of N` and the teammates still to answer, team replies that landed in a thread already asked again, and the outsider comments `read` printed.
 
 ### Agreements
 

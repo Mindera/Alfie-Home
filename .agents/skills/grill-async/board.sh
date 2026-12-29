@@ -4,13 +4,14 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-29d"
+STAMP="2026-12-29e"
 
 usage() {
   cat <<'EOF'
 Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
 
   read <board> [the driver's other arguments, word for word]
+  read <board> --all | Q<n>
   where [--source <ticket>] [--repo <name>]
   start --title <t> --topic <text> --context <text> [--waiting <text>] [--source <ticket>]
         [--repo <name>] [--agreements <N>]
@@ -32,6 +33,14 @@ A text value of @<path> is read from that file. --dry-run shows each post withou
 read takes what the driver typed beside the board: --agreements <N> sets the number first,
 --abandon "<reason>" posts the reason, closes the board as outdated and tells a GitHub source
 ticket, --dev is below. Anything else is refused with nothing read or posted.
+read <board> starts a round, one for each run: it writes Round <k> to the board body, and each
+marker that closes a thread records its round. It prints a closed thread as one line, or in full
+when a team reply or 👍 is newer than the closing marker, and shows such a thread again when it
+was hidden. read --all prints every thread in full and read Q<n> that one; they start no round.
+context ends a run: it hides a closed thread, question and replies, once the round is 3 or more
+past its marker's round with no team reply or 👍 since. Settled threads are hidden as resolved,
+the others as outdated. reopen shows a hidden thread again first. A thread whose marker records
+no round is never hidden.
 --agreements sets how many teammates must take part before settle works: 2 on a new board, and
 on a later run the new number holds for every open question. A teammate counts once per
 question, by a reply or a 👍. fact --recommend drops the question's earlier replies and 👍 from
@@ -66,13 +75,13 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 SNAP="$WORK/snapshot"
 
-COMMENT_FIELDS='fragment C on DiscussionComment{id url body createdAt author{login} authorAssociation
+COMMENT_FIELDS='fragment C on DiscussionComment{id url body createdAt isMinimized author{login} authorAssociation
   reactions(first:20,content:THUMBS_UP){pageInfo{hasNextPage} nodes{createdAt user{login}}}}'
 
 BOARD_QUERY='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   viewer{login}
   repository(owner:$owner,name:$repo){discussion(number:$number){
-    id number title body url closed stateReason createdAt author{login}
+    id number title body url closed stateReason createdAt lastEditedAt author{login}
     comments(first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
       ...C replies(first:50){pageInfo{hasNextPage endCursor} nodes{...C}}}}}}}
 '"$COMMENT_FIELDS"
@@ -83,7 +92,7 @@ REPLIES_QUERY='query($id:ID!,$endCursor:String){node(id:$id){... on DiscussionCo
 
 # A page of the board becomes one base64 record per line, plus plain "more-..." and "thumb" lines.
 PAGE_JQ='
-def item: {id, url, body, createdAt, login: (.author.login // "ghost"), assoc: .authorAssociation,
+def item: {id, url, body, createdAt, hidden: .isMinimized, login: (.author.login // "ghost"), assoc: .authorAssociation,
   thumbs: [.reactions.nodes[] | {login: (.user.login // "ghost"), at: .createdAt}],
   thumbsMore: .reactions.pageInfo.hasNextPage};
 def record: @json | @base64;
@@ -96,7 +105,7 @@ if .data.node then
 else
   .data.viewer.login as $viewer
   | (.data.repository.discussion // error("no such discussion"))
-  | ({type: "board", id, number, title, body, url, closed, stateReason, createdAt,
+  | ({type: "board", id, number, title, body, url, closed, stateReason, createdAt, editedAt: .lastEditedAt,
       startedBy: (.author.login // "ghost"), viewer: $viewer, repo: $ENV.GA_REPO} | record),
     (.comments.nodes[]
       | ((item + {type: "comment", replies: [.replies.nodes[] | item]}) | record),
@@ -123,22 +132,25 @@ def question:
          rec: (if ($parts | length) > 1 then $parts[-1] else "" end)}
     end;
 
+def marker_round: [split("\n")[0] | capture("\\(round (?<k>[0-9]+)\\)").k | tonumber][0];
+
 def status:
   reduce (.replies[] | select(.mark == "agent")) as $r ({status: "open"};
     if $r.body | startswith("🤖 ✅ Settled") then
-      {status: "settled", closedAt: $r.createdAt,
+      {status: "settled", closedAt: $r.createdAt, round: ($r.body | split(":")[0] | marker_round),
        decision: ($r.body | ltrimstr("🤖 ✅ Settled") | sub("^[^:\\n]*:\\s*"; "") | split("\n")[0])}
     elif $r.body | startswith("🤖 ↪") then
-      {status: "reasked", closedAt: $r.createdAt, successor: ([$r.body | capture("as Q(?<n>[0-9]+)")][0].n)}
+      {status: "reasked", closedAt: $r.createdAt, round: ($r.body | marker_round), successor: ([$r.body | capture("as Q(?<n>[0-9]+)")][0].n)}
     elif $r.body | startswith("🤖 🚫 Withdrawn") then
-      {status: "withdrawn", closedAt: $r.createdAt, by: ([$r.body | capture("by @(?<login>[\\w-]+)").login][0])}
+      {status: "withdrawn", closedAt: $r.createdAt, round: ($r.body | marker_round), by: ([$r.body | capture("by @(?<login>[\\w-]+)").login][0])}
     elif $r.body | startswith("🤖 🔄 Reopened") then {status: "open", closedAt: $r.createdAt}
     else . end);
 
 def asked_as:
-  [.replies[] | select(.mark == "agent") | .body
-    | capture("^🤖 ↪\\S* Asked as Q(?<n>[0-9]+)(\\. This comment counts as @\\S+ agreement for: (?<backs>[\\s\\S]*))?$")]
-  | last | select(. != null) | .n |= tonumber;
+  [.replies[] | select(.mark == "agent") | .createdAt as $at | .body
+    | capture("^🤖 ↪\\S* Asked as Q(?<n>[0-9]+)( \\(round (?<round>[0-9]+)\\))?(\\. This comment counts as @\\S+ agreement for: (?<backs>[\\s\\S]*))?$")
+    | . + {at: $at}]
+  | last | select(. != null) | .n |= tonumber | if .round then .round |= tonumber else . end;
 
 def model:
   records as $records
@@ -147,7 +159,8 @@ def model:
       | map({key: .[0].of, value: (map(.replies) | add)}) | from_entries) as $more
   | ($records | map(select(.type == "perm")) | map({key: .login, value: .team}) | from_entries) as $perm
   | [$records[] | select(.type == "comment") | .replies += ($more[.id] // [])] as $comments
-  | ([$comments[] | ., .replies[] | select(mark == "agent") | .createdAt] | max // $board.createdAt) as $lastRun
+  | ([($comments[] | ., .replies[] | select(mark == "agent") | .createdAt), ($board.editedAt // empty)]
+      | max // $board.createdAt) as $lastRun
   | def seen:
       . + {mark: mark}
       | .new = (.mark != "agent" and .createdAt > $lastRun)
@@ -181,6 +194,11 @@ def needed:
        | capture("^Agreements needed: (?<n>[0-9]+)$").n][0])
   // "2" | tonumber;
 
+def round:
+  .round // (arg("ROUND")
+    // ([.board.body // "" | body_parts["How to take part"] // "" | split("\n")[] | capture("^Round (?<k>[0-9]+)$").k][0])
+    // "1" | tonumber);
+
 def recommendation_changed:
   .recommendedAt // ([.replies[]? | select(.mark == "agent" and (.body | test("\n\n➡️ Recommended now: "))) | .createdAt] | max) // "";
 def took_part:
@@ -201,6 +219,32 @@ def facts:
   [.replies[]? | select(.mark == "agent" and (.body | startswith("🤖 Fact:")))
     | .body | ltrimstr("🤖 Fact:") | split("\n\n➡️ Recommended now: ")[0] | strip];
 
+def closing:
+  if .n then select(.status != "open") | {at: .closedAt, round} else .asked // empty | {at, round} end;
+def team_since:
+  ([closing][0].at // "9999") as $at
+  | {replies: ([.replies[] | select(.mark == "team" and .createdAt > $at)] | length),
+     thumbs: ([.thumbs[], .replies[].thumbs[] | select(.mark == "team" and .at > $at)] | length)};
+def quiet: [closing][0] != null and (team_since | .replies + .thumbs == 0);
+def detail: arg("ALL") != null or arg("Q") != null;
+def brief: quiet and (detail | not);
+def since_line:
+  team_since | select(.replies + .thumbs > 0)
+  | "  newer than its closing marker: "
+    + ([(.replies | select(. > 0) | "\(.) team " + (if . == 1 then "reply" else "replies" end)),
+        (.thumbs | select(. > 0) | "\(.) team 👍")] | join(", "));
+
+def thread_label:
+  (if .n then "Q\(.n)" else "C\(.c)" end) + (.replies | length | if . > 0 then " and its " + plural("reply") else "" end);
+def ids_where(hidden): [., .replies[] | select((.hidden // false) == hidden) | .id] | select(length > 0) | join(",");
+def unhide_line: "unhide \(thread_label | @base64) \(ids_where(true))";
+def hide_lines:
+  round as $now
+  | .questions[], .others[]
+  | select(quiet and ([closing][0].round | . != null and $now - . >= 3))
+  | "hide \(if .status == "settled" then "RESOLVED" else "OUTDATED" end) \(thread_label | @base64) \(ids_where(false))";
+def unhide_lines: .questions[], .others[] | select([closing][0] != null and (quiet | not)) | unhide_line;
+
 def stamp: (if .new then "NEW " else "" end) + "@\(.login) \(.mark) \(.createdAt)";
 def thumb_line($label):
   select((.thumbs | length) > 0)
@@ -208,7 +252,7 @@ def thumb_line($label):
 def comment_note:
   if .c then " · C\(.c), " + (if .asked then "asked as Q\(.asked.n)" else "not yet asked as a question" end) else "" end;
 def reply_lines: "  - " + stamp + comment_note, (.body | block("      ")), thumb_line("      👍 on this reply");
-def reported: .mark != "outsider" or .new;
+def reported: .mark != "outsider" or .new or detail;
 def replies_lines:
   [.replies[] | select(reported)] | if length > 0 then "  replies:", (.[] | reply_lines) else "  replies: none" end;
 def tally:
@@ -216,6 +260,11 @@ def tally:
   | "  👍 per login: " + (map("@\(.[0].login) \(.[0].mark) \(length)") | join(", "));
 
 def question_lines($needed):
+  if brief then
+    if .status == "settled" then "Q\(.n) settled: \(.title) · decision: \(.decision)"
+    elif .status == "reasked" then "Q\(.n) asked again as Q\(.successor // "?"): \(.title)"
+    else "Q\(.n) \(withdrawn_text): \(.title)" end
+  else
   (if .status == "settled" then "Q\(.n) settled: \(.title)", "  decision: \(.decision)"
    elif .status == "reasked" then "Q\(.n) asked again as Q\(.successor // "?"): \(.title)"
    elif .status == "withdrawn" then "Q\(.n) \(withdrawn_text): \(.title)"
@@ -224,7 +273,8 @@ def question_lines($needed):
         "  facts: \(facts | length) of 2" + (if (facts | length) >= 2 then ", the most a thread takes" else "" end),
         "  teammates who took part: \(took_part | length) of \($needed) needed", (took_part[] | "      @\(.login): \(.how)")
    end),
-  thumb_line("  👍 on the question"), replies_lines, tally;
+  since_line, thumb_line("  👍 on the question"), replies_lines, tally
+  end;
 
 def new_counts:
   {replies: ([.replies[] | select(.new)] | length),
@@ -248,12 +298,14 @@ def numbers($status): map(select(.status == $status));
 def read:
   (.questions | numbers("open")) as $open
   | needed as $needed
-  | "Board \(.board.repo)#\(.board.number): \(.board.title)",
+  | if arg("Q") then .questions[] | select(.n == (arg("Q") | tonumber)) | question_lines($needed) else
+    "Board \(.board.repo)#\(.board.number): \(.board.title)",
     .board.url,
     "State: " + (if .board.closed then "closed as \(closed_as)" else "open" end),
     ([.board.body | split("\n")[0] | capture("(?<line>Started by .*)$").line][0] // "Started by @\(.board.startedBy)."),
     "Driver: @\(.board.viewer)",
     "Agreements needed: \($needed)",
+    "Round: \(round)",
     "Last run: \(.lastRun)",
     "Questions: \(.questions | length). Open: \(if ($open | length) > 0 then $open | map("Q\(.n)") | join(", ") else "none" end). Settled: \(.questions | numbers("settled") | length). Asked again: \(.questions | numbers("reasked") | length). Withdrawn: \(.questions | numbers("withdrawn") | length).",
     "New since the last run: " + news,
@@ -264,14 +316,17 @@ def read:
     (.questions[] | question_lines($needed)),
     (.summary // empty | "🏁 summary thread:", replies_lines),
     ([.others[] | select(reported or any(.replies[]; .new))] | select(length > 0)
-      | "Other comments:", (.[] | reply_lines, (.replies[] | select(reported) | reply_lines | "    " + .)));
+      | "Other comments:",
+        (.[] | if brief then "  - " + stamp + comment_note
+               else reply_lines, (.replies[] | select(reported) | reply_lines | "    " + .) end))
+    end;
 
 def say($text): "say \($text | @base64)";
 def refuse($text): "die 2 \($text | @base64)";
 def post($parent; $label; $body): "comment \($parent // "-") \($label | @base64) \($body | strip | @base64)";
 
-def how_to_take_part($needed):
-  "Agreements needed: \($needed)\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled.";
+def how_to_take_part($needed; $round):
+  "Agreements needed: \($needed)\n\nRound \($round)\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled. A closed question is hidden on the page 3 rounds after it closed; a round is one run of the agent. Decisions so far still lists it, and a team reply or 👍 in its thread shows it again.";
 
 def decision_line: "- **Q\(.n) \(.title)**: \(if .status == "withdrawn" then withdrawn_text else .decision end) ([thread](\(.url)))";
 def decisions: map(select(.status == "settled" or .status == "withdrawn") | decision_line) | join("\n");
@@ -283,7 +338,7 @@ def render_body($header; $context):
   | [($header // $old.header),
      "## Topic", (arg("TOPIC") // $old.Topic // ""),
      "## Context", ($context // $old.Context // ""),
-     "## How to take part", how_to_take_part($needed),
+     "## How to take part", how_to_take_part($needed; round),
      "## Open", (.questions | map(select(.status == "open") | "- Q\(.n): \(count($needed)) · **\(.title)** ([thread](\(.url)))") | join("\n") | or_else("No question is open.")),
      "## Decisions so far", (.questions | decisions | or_else("None yet.")),
      "## Waiting", (arg("WAITING") // $old.Waiting | or_else("Nothing is waiting."))]
@@ -326,6 +381,7 @@ def plan:
   | (arg("Q") // "0" | tonumber) as $n
   | (.questions | map(select(.n == $n))[0]) as $q
   | needed as $needed
+  | round as $round
   | "board \(.board.id)",
     if .board.closed then refuse("This board is closed as \(closed_as): its session \(if closed_as == "outdated" then "was abandoned" else "is finished" end). Nothing was posted.")
     elif ($command | IN("fact", "propose", "settle", "reask", "reopen", "withdraw")) and $q == null then
@@ -342,7 +398,7 @@ def plan:
         else ($same.n // $next) as $number
           | (if $same then say("Q\($number) already asks this, so no new question was posted.")
              else post(null; "question Q\($number)"; question_body($number)) end),
-            post($from.id; "reply under C\($c)"; "🤖 ↪️ Asked as Q\($number)"
+            post($from.id; "reply under C\($c)"; "🤖 ↪️ Asked as Q\($number) (round \($round))"
               + (arg("BACKS") | if . then ". This comment counts as @\($from.login)'"'"'s agreement for: " + . else "" end)),
             ((if $same then . else asked($number) end)
               | with_question($number; .origin = {login: $from.login, at: $from.createdAt, backs: arg("BACKS")}) | sync)
@@ -361,7 +417,7 @@ def plan:
       if $q.status != "open" then refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
       elif ($q | took_part | length) < $needed then
         refuse("Q\($n) has \($q | count($needed)): settle takes \($needed) teammates who replied or gave a 👍 in its thread. The agent and outsiders do not count. Q\($n) stays open. Nothing was posted.")
-      else post($q.id; "reply in Q\($n)"; "🤖 ✅ Settled: " + arg("TEXT")),
+      else post($q.id; "reply in Q\($n)"; "🤖 ✅ Settled (round \($round)): " + arg("TEXT")),
         (with_question($n; . + {status: "settled", decision: (arg("TEXT") | strip | split("\n")[0])}) | sync) end
     elif $command == "reask" then
       if $q.status != "open" then refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
@@ -369,14 +425,14 @@ def plan:
         | ($same.n // next_number) as $next
         | (if $same then say("Q\($next) already asks this, so no new question was posted.")
            else post(null; "question Q\($next)"; question_body($next; $q | folded_facts($n))) end),
-          post($q.id; "reply in Q\($n)"; "🤖 ↪️ Asked again as Q\($next)"),
+          post($q.id; "reply in Q\($n)"; "🤖 ↪️ Asked again as Q\($next) (round \($round))"),
           ((if $same then . else asked($next) end) | with_question($n; .status = "reasked") | sync) end
     elif $command == "reopen" then
       if $q.status == "open" then refuse("Q\($n) is open already. Nothing was posted.")
       elif $q.status == "reasked" then refuse("Q\($n) \($q | closed_reason): that is the question to reopen. Nothing was posted.")
       elif $q.status == "withdrawn" and (any($q.replies[]; .mark == "team" and .createdAt > $q.closedAt) | not) then
         refuse("Q\($n) was withdrawn and no teammate replied in its thread since. Only a later team reply reopens it. Nothing was posted.")
-      else post($q.id; "reply in Q\($n)"; "🤖 🔄 Reopened" + (arg("BECAUSE") | if . then ": " + . else "" end)),
+      else ($q | unhide_line), post($q.id; "reply in Q\($n)"; "🤖 🔄 Reopened" + (arg("BECAUSE") | if . then ": " + . else "" end)),
         (with_question($n; .status = "open") | sync) end
     elif $command == "withdraw" then
       started_by as $starter
@@ -390,7 +446,7 @@ def plan:
             + " Only @\($starter), who started the board"
             + (if $q.origin then ", and @\($q.origin.login), whose comment became Q\($n)," else "" end)
             + " may withdraw it, with a reply that says \"withdraw\". Q\($n) stays open. Nothing was posted.")
-        else post($q.id; "reply in Q\($n)"; "🤖 🚫 Withdrawn by @\($by.login)"),
+        else post($q.id; "reply in Q\($n)"; "🤖 🚫 Withdrawn by @\($by.login) (round \($round))"),
           (with_question($n; . + {status: "withdrawn", by: $by.login}) | sync) end
     elif $command == "summary" then
       (.questions | map(select(.status == "open"))) as $open
@@ -400,7 +456,8 @@ def plan:
         elif (.questions | decisions) == "" then refuse("Nothing is settled yet, so there is no 🏁 summary to post.")
         elif (.summary.body // "" | strip) == $body then say("Already on the board, not posted again: the 🏁 summary."), sync
         else post(null; "🏁 summary"; $body), sync end
-    elif $command == "context" then (sync // empty), say("The board body is up to date.")
+    elif $command == "begin" then (.round = $round + 1) | "round \(.round)", unhide_lines, sync
+    elif $command == "context" then (sync // empty), hide_lines, say("The board body is up to date.")
     elif $command == "close" then "close"
     elif $command == "abandon" then
       "🤖 🚫 Abandoned: \(arg("ABANDON") | strip)" as $reason
@@ -714,6 +771,40 @@ close_board() {
   echo "Board closed as $reason."
 }
 
+each_comment() {
+  local doing=$1 ids=$2 mutation=$3 id
+  shift 3
+  for id in ${ids//,/ }; do
+    gh api graphql -f subjectId="$id" "$@" -f query="$mutation" >/dev/null 2>&1 </dev/null ||
+      die 1 "GitHub answered with an error while $doing. Nothing was posted twice; run the command again: it takes up where this one stopped."
+  done
+}
+
+hide_thread() {
+  local reason label
+  reason=$(tr A-Z a-z <<<"$1")
+  label=$(decode "$2")
+  if [ -n "$DRY_RUN" ]; then
+    printf -- '--- would hide %s as %s ---\n\n' "$label" "$reason"
+    return 0
+  fi
+  each_comment "hiding $label" "$3" 'mutation($subjectId:ID!,$classifier:ReportedContentClassifiers!){
+    minimizeComment(input:{subjectId:$subjectId,classifier:$classifier}){minimizedComment{isMinimized}}}' -f classifier="$1"
+  echo "Hidden as $reason: $label."
+}
+
+unhide_thread() {
+  local label
+  label=$(decode "$1")
+  if [ -n "$DRY_RUN" ]; then
+    printf -- '--- would show %s again ---\n\n' "$label"
+    return 0
+  fi
+  each_comment "showing $label again" "$2" 'mutation($subjectId:ID!){
+    unminimizeComment(input:{subjectId:$subjectId}){unminimizedComment{isMinimized}}}'
+  echo "Shown again: $label."
+}
+
 on_ticket() {
   GA_FIND_BODY="$(cat "$WORK/body")" gh api "repos/$1/issues/$2/comments" --paginate --jq '
     def strip: sub("^\\s+"; "") | sub("\\s+$"; "");
@@ -874,6 +965,9 @@ run() {
   while read -r verb a b c d; do
     case $verb in
       board) BOARD_ID=$a ;;
+      round) export GA_ROUND=$a ;;
+      hide) hide_thread "$a" "$b" "$c" ;;
+      unhide) unhide_thread "$a" "$b" ;;
       say)
         text=$(decode "$a")
         echo "${text//@@NEW_URL@@/$NEW_URL}"
@@ -935,6 +1029,11 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     --*)
+      if [ "$COMMAND" = read ] && [ "$1" = --all ]; then
+        export GA_ALL=1
+        shift
+        continue
+      fi
       if [ "$COMMAND" = read ] && [[ " $(options_of read) " != *" $1 "* ]]; then
         POSITIONAL+=("$1")
         shift
@@ -961,8 +1060,17 @@ export GA_FOLLOW_UPS
 SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [ "$GIVEN_STAMP" = "$STAMP" ] ||
   die 2 "Load the skill again: this command did not carry the current version stamp of /grill-async. Read $SKILL_DIR/SKILL.md in full, follow it, and pass the stamp it names as --stamp. Nothing was read or posted."
-if [ "$COMMAND" = read ] && [ ${#POSITIONAL[@]} -gt 1 ]; then
-  die 2 "A run on a board takes --agreements <N>, --abandon \"<reason>\" and --dev, and nothing else. It got \"${POSITIONAL[*]:1}\". Nothing was read or posted. To steer the session, put this on the board as a reply."
+DETAIL=""
+if [ "$COMMAND" = read ]; then
+  if [ ${#POSITIONAL[@]} -eq 2 ] && [ -z "${GA_ALL:-}" ] && [[ ${POSITIONAL[1]} =~ ^[Qq]([0-9]+)$ ]]; then
+    export GA_Q=${BASH_REMATCH[1]}
+    POSITIONAL=("${POSITIONAL[0]}")
+  fi
+  [ ${#POSITIONAL[@]} -le 1 ] ||
+    die 2 "A run on a board takes --agreements <N>, --abandon \"<reason>\" and --dev, and nothing else. It got \"${POSITIONAL[*]:1}\". Nothing was read or posted. To steer the session, put this on the board as a reply."
+  DETAIL=${GA_ALL:-}${GA_Q:-}
+  [ -z "$DETAIL" ] || [ -z "${GA_AGREEMENTS:-}${GA_ABANDON:-}" ] ||
+    die 2 "read --all and read Q<n> only print a board: they take no --agreements and no --abandon. Nothing was read or posted."
 fi
 stop_when_stale
 [[ ${GA_AGREEMENTS-1} =~ ^[1-9][0-9]*$ ]] || die 2 "--agreements takes a whole number from 1 up."
@@ -1019,17 +1127,18 @@ case $COMMAND in
 esac
 
 snapshot with-permissions
-if [ "$COMMAND" = read ] && [ -n "${GA_ABANDON:-}" ]; then
+if [ -n "$DETAIL" ]; then
+  FOUND=$(derive read)
+  [ -n "$FOUND" ] || die 2 "There is no Q$GA_Q on this board."
+  echo "$FOUND"
+elif [ "$COMMAND" = read ] && [ -n "${GA_ABANDON:-}" ]; then
   PLAN=$(derive abandon)
   run "$PLAN"
 elif [ "$COMMAND" = read ]; then
-  if [ -n "${GA_AGREEMENTS:-}" ]; then
-    PLAN=$(derive context)
-    if ! grep -q '^die ' <<<"$PLAN"; then
-      run "$PLAN"
-      echo
-      snapshot with-permissions
-    fi
+  PLAN=$(derive begin)
+  if ! grep -q '^die ' <<<"$PLAN"; then
+    run "$PLAN"
+    echo
   fi
   derive read
 else

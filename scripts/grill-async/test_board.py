@@ -129,8 +129,7 @@ class Read(BoardTest):
         self.github.open_board()
         self.github.ask(21, "Where the cursor lives")
         out = self.ok("read", BOARD)
-        self.assertIn("Q1 settled: How many variants the Shopify PDP returns", out)
-        self.assertIn("  decision: B. The Shopify PDP returns every variant", out)
+        self.assertIn("Q1 settled: How many variants the Shopify PDP returns · decision: B. The Shopify PDP returns every variant", out)
         self.assertIn("Q4 asked again as Q6: One meaning of product and variant", out)
         self.assertIn("Q11 asked again as Q15: Other colours on a SCAYLE PDP", out)
         self.assertIn("Q21 open: Where the cursor lives", out)
@@ -199,14 +198,13 @@ class Read(BoardTest):
         out = self.ok("read", BOARD)
         self.assertIn(f"- NEW @passer-by outsider {before}\n      Buy my coins", self.section(out, "Q21 "))
         self.assertIn(f"- NEW @passer-by outsider {before}\n      Buy more coins", self.section(out, "Other comments"))
-        self.assertEqual(self.github.writes, [])
+        self.assertEqual(self.github.posts(), [])
 
-        self.github.comment("🤖 Fact: it is 10 today.", under=question, at=NOW)
         out = self.ok("read", BOARD)
         self.assertNotIn("passer-by", out)
         self.assertNotIn("Other comments", out)
-        self.assertEqual(self.github.writes, [])
-        self.assertEqual(len(question["replies"]["nodes"]), 2)
+        self.assertEqual(self.github.posts(), [])
+        self.assertEqual(len(question["replies"]["nodes"]), 1)
 
         self.github.comment("Coins, again", login="passer-by", association="NONE", at="2027-01-05T10:00:00Z")
         out = self.ok("read", BOARD)
@@ -299,7 +297,7 @@ class DryRun(OpenBoard):
         out = self.ok("--dry-run", "settle", BOARD, "Q21", "In the response body.")
         self.assertEqual(self.github.writes, [])
         self.assertIn("Dry run: nothing is sent.", out)
-        self.assertIn("--- would post reply in Q21 ---\n🤖 ✅ Settled: In the response body.", out)
+        self.assertIn("--- would post reply in Q21 ---\n🤖 ✅ Settled (round 1): In the response body.", out)
         self.assertIn("--- would rewrite the board body ---", out)
         self.assertIn(f"- **Q21 Where the cursor lives**: In the response body. ([thread]({self.q21['url']}))", out)
 
@@ -313,12 +311,12 @@ class Threads(OpenBoard):
     def test_settle_marks_the_thread_and_lists_the_decision(self):
         out = self.ok("settle", BOARD, "Q21", "In the response body.")
         reply, = self.github.posts()
-        self.assertEqual((reply["under"], reply["body"]), (self.q21["id"], "🤖 ✅ Settled: In the response body."))
+        self.assertEqual((reply["under"], reply["body"]), (self.q21["id"], "🤖 ✅ Settled (round 1): In the response body."))
         self.assertIn("Posted reply in Q21", out)
         self.assertIn(f"- **Q21 Where the cursor lives**: In the response body. ([thread]({self.q21['url']}))",
                       self.body_section("Decisions so far"))
         self.assertEqual(self.body_section("Open"), "No question is open.")
-        self.assertIn("Q21 settled: Where the cursor lives\n  decision: In the response body.", self.ok("read", BOARD))
+        self.assertIn("Q21 settled: Where the cursor lives · decision: In the response body.\n", self.ok("read", BOARD))
 
     def test_settle_refuses_a_closed_or_missing_question(self):
         self.assertIn("Q1 is settled", self.refused("settle", BOARD, "Q1", "again"))
@@ -345,7 +343,7 @@ class Threads(OpenBoard):
                 "--recommend", "Body.")
         question, marker = self.github.posts()
         self.assertEqual(question["body"], "🤖 ❓ **Q22** - **Where the cursor lives**: Header or body?\n\n➡️ Body.")
-        self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], "🤖 ↪️ Asked again as Q22"))
+        self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], "🤖 ↪️ Asked again as Q22 (round 1)"))
         self.assertIn("- Q22: 0 of 2 · **Where the cursor lives**", self.body_section("Open"))
         self.assertNotIn("Q21", self.body_section("Open"))
         self.assertIn("Q21 asked again as Q22", self.ok("read", BOARD))
@@ -389,10 +387,10 @@ class Agreements(BareQuestion):
         self.assertIn("Nothing was posted", err)
         self.assertEqual(self.github.writes, [])
 
-    def assert_settles(self):
+    def assert_settles(self, in_round=1):
         code, out, err = self.settle()
         self.assertEqual(code, 0, out + err)
-        self.assertEqual(self.github.posts()[-1]["body"], "🤖 ✅ Settled: In the response body.")
+        self.assertEqual(self.github.posts()[-1]["body"], f"🤖 ✅ Settled (round {in_round}): In the response body.")
 
     def test_settle_is_refused_until_two_teammates_took_part(self):
         self.assert_settle_refused("0 of 2")
@@ -440,7 +438,7 @@ class Agreements(BareQuestion):
         self.reply("Body", self.github.viewer, at="2027-01-05T13:00:00Z")
         first["reactions"] = thumbs(self.github.viewer, at="2027-01-05T14:00:00Z")
         out = self.ok("read", BOARD)
-        self.assertIn("Agreements needed: 2", out.split("\n\n")[0])
+        self.assertIn("Agreements needed: 2", out.split("\n\n")[1])
         thread = self.section(out, "Q21 ")
         self.assertIn(
             "  teammates who took part: 3 of 2 needed\n"
@@ -494,7 +492,7 @@ class Agreements(BareQuestion):
         self.assertIn("- Q21: 1 of 1 (@percy-ng) · ", self.open_line())
         self.assertIn("- Q22: 0 of 1 · ", self.open_line(22))
         self.assertIn("Agreements needed: 1", self.ok("read", BOARD))
-        self.assert_settles()
+        self.assert_settles(in_round=2)
         self.github.writes.clear()
         self.ok("context", BOARD, "--agreements", "3")
         self.ok("ask", BOARD, "--title", "Sort order", "--body", "b", "--recommend", "r")
@@ -504,6 +502,7 @@ class Agreements(BareQuestion):
     def test_a_board_with_no_agreements_line_needs_two(self):
         self.assertNotIn("Agreements needed", self.github.board["body"])
         self.assertIn("Agreements needed: 2", self.ok("read", BOARD))
+        self.github.writes.clear()
         self.reply("Yes", "percy-ng")
         self.assert_settle_refused("1 of 2")
 
@@ -599,7 +598,7 @@ class Withdraw(BareQuestion):
         code, out, err = self.withdraw()
         self.assertEqual(code, 0, out + err)
         marker, = self.github.posts()
-        self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], f"🤖 🚫 Withdrawn by @{login}"))
+        self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], f"🤖 🚫 Withdrawn by @{login} (round 1)"))
 
     def assert_withdraw_refused(self, *said):
         code, out, err = self.withdraw()
@@ -697,7 +696,7 @@ class TeamComment(BareQuestion):
         out = self.ok(*self.ASK, "--from", "C1")
         question, note = self.github.posts()
         self.assertEqual(question["body"], "🤖 ❓ **Q22** - **Paging the search**: Should the search page too?\n\n➡️ Yes.")
-        self.assertEqual((note["under"], note["body"]), (self.comment["id"], "🤖 ↪️ Asked as Q22"))
+        self.assertEqual((note["under"], note["body"]), (self.comment["id"], "🤖 ↪️ Asked as Q22 (round 1)"))
         self.assertIn("Posted reply under C1", out)
         self.assertIn("- Q22: 0 of 2 · **Paging the search**", self.open_line(22))
         self.assertIn("· C1, asked as Q22", self.section(self.ok("read", BOARD), "Other comments"))
@@ -705,7 +704,7 @@ class TeamComment(BareQuestion):
     def test_a_comment_that_states_an_answer_counts_its_author_as_one_agreement(self):
         self.ok(*self.ASK, "--from", "C1", "--backs", "Yes, 50 a page")
         self.assertEqual(self.github.posts()[-1]["body"],
-                         "🤖 ↪️ Asked as Q22. This comment counts as @percy-ng's agreement for: Yes, 50 a page")
+                         "🤖 ↪️ Asked as Q22 (round 1). This comment counts as @percy-ng's agreement for: Yes, 50 a page")
         self.assertIn("- Q22: 1 of 2 (@percy-ng) · ", self.open_line(22))
         thread = self.section(self.ok("read", BOARD), "Q22 ")
         self.assertIn("  teammates who took part: 1 of 2 needed\n"
@@ -735,7 +734,7 @@ class TeamComment(BareQuestion):
         self.github.ask(22, "Paging the search")
         out = self.ok(*self.ASK, "--from", "C1")
         note, = self.github.posts()
-        self.assertEqual((note["under"], note["body"]), (self.comment["id"], "🤖 ↪️ Asked as Q22"))
+        self.assertEqual((note["under"], note["body"]), (self.comment["id"], "🤖 ↪️ Asked as Q22 (round 1)"))
         self.assertIn("Q22 already asks this", out)
 
 
@@ -1020,6 +1019,293 @@ class FinishWayfinder(OpenBoard):
                       f"- [What Finish does]({self.TICKET}): {self.LINE}", out)
 
 
+class ClosedThreads(BareQuestion):
+    LATER = "2027-01-06T09:00:00Z"
+
+    def setUp(self):
+        super().setUp()
+        self.reply("The body, it survives a proxy", "percy-ng", at=EARLIER)
+        self.marker = self.reply("🤖 ✅ Settled: In the response body.", self.github.viewer)
+
+    def thread_text(self):
+        return self.section(self.ok("read", BOARD), "Q21 ")
+
+    def test_read_prints_a_closed_thread_as_its_one_line_decision(self):
+        q22 = self.github.ask(22, "Page size")
+        self.github.comment("🤖 🚫 Withdrawn by @percy-ng", under=q22)
+        asked = self.github.comment("The search should page too.", login="percy-ng", at=EARLIER)
+        self.github.comment("Agreed, it should", login="nhathoang-mindera", under=asked, at=EARLIER)
+        self.github.comment("🤖 ↪️ Asked as Q22", under=asked)
+        out = self.ok("read", BOARD)
+        self.assertEqual(self.section(out, "Q21 "), "Q21 settled: Where the cursor lives · decision: In the response body.")
+        self.assertEqual(self.section(out, "Q4 "), "Q4 asked again as Q6: One meaning of product and variant")
+        self.assertEqual(self.section(out, "Q22 "), "Q22 withdrawn by @percy-ng: Page size")
+        self.assertEqual(self.section(out, "Other comments").strip(),
+                         f"Other comments:\n  - @percy-ng team {EARLIER} · C1, asked as Q22")
+        self.assertNotIn("replies", out.split("🏁 summary thread")[0])
+
+    def test_a_team_reply_newer_than_the_closing_marker_prints_the_thread_in_full(self):
+        self.reply("No: the header is cut at 8 KB", "nhathoang-mindera", at=self.LATER)
+        thread = self.thread_text()
+        self.assertIn("Q21 settled: Where the cursor lives\n  decision: In the response body.\n", thread)
+        self.assertIn("  newer than its closing marker: 1 team reply\n", thread)
+        self.assertIn("The body, it survives a proxy", thread)
+        self.assertIn("No: the header is cut at 8 KB", thread)
+
+    def test_a_team_thumb_newer_than_the_closing_marker_prints_the_thread_in_full(self):
+        self.marker["reactions"] = thumbs("percy-ng", "passer-by", at=EARLIER)
+        self.assertNotIn("replies", self.thread_text())
+        self.q21["reactions"] = thumbs("percy-ng", at=self.LATER)
+        thread = self.thread_text()
+        self.assertIn("  newer than its closing marker: 1 team 👍\n", thread)
+        self.assertIn("The body, it survives a proxy", thread)
+
+    def test_a_later_reply_of_the_agent_or_an_outsider_keeps_the_thread_to_one_line(self):
+        self.reply("🤖 Docs PR: https://example.com/1", self.github.viewer, at=self.LATER)
+        self.reply("Buy my coins", "passer-by", at=self.LATER, association="NONE")
+        self.q21["reactions"] = thumbs("passer-by", at=self.LATER)
+        self.assertNotIn("\n", self.thread_text())
+
+    def test_a_team_reply_newer_than_asked_as_prints_the_comment_in_full(self):
+        asked = self.github.comment("The search should page too.", login="percy-ng", at=EARLIER)
+        self.github.comment("🤖 ↪️ Asked as Q22", under=asked)
+        self.github.comment("And the wishlist", login="nhathoang-mindera", under=asked, at=self.LATER)
+        others = self.section(self.ok("read", BOARD), "Other comments")
+        self.assertIn("The search should page too.", others)
+        self.assertIn("And the wishlist", others)
+
+    def test_read_all_prints_every_thread(self):
+        asked = self.github.comment("The search should page too.", login="percy-ng", at=EARLIER)
+        self.github.comment("🤖 ↪️ Asked as Q22", under=asked)
+        out = self.ok("read", BOARD, "--all")
+        self.assertIn("The body, it survives a proxy", self.section(out, "Q21 "))
+        self.assertIn("  replies:\n", self.section(out, "Q1 "))
+        self.assertIn("  replies:\n", self.section(out, "Q4 "))
+        self.assertIn("The search should page too.", self.section(out, "Other comments"))
+        self.assertEqual(self.github.writes, [])
+
+    def test_read_with_a_question_number_prints_that_thread_alone(self):
+        out = self.ok("read", BOARD, "Q21")
+        self.assertTrue(out.startswith("Q21 settled: Where the cursor lives\n  decision: In the response body.\n"), out)
+        self.assertIn("The body, it survives a proxy", out)
+        self.assertNotIn("Q1 ", out)
+        self.assertNotIn("Board ", out)
+        self.assertEqual(self.github.writes, [])
+        self.assertIn("no Q99", self.refused("read", BOARD, "Q99"))
+
+    def test_free_text_is_still_refused_beside_all_or_a_question_number(self):
+        self.github.requests = 0
+        for args in (["--all", "now"], ["Q21", "Q22"], ["Q21", "settle it"], ["--all", "Q21"]):
+            self.assertIn("Nothing was read or posted", self.refused("read", BOARD, *args))
+        self.assertEqual(self.github.requests, 0)
+
+
+class Rounds(BareQuestion):
+    def round_lines(self):
+        return [line for line in self.github.board["body"].split("\n") if line.startswith("Round")]
+
+    def test_each_run_on_a_board_adds_one_round(self):
+        self.github.board["body"] = self.github.board["body"].replace("## How to take part\n", "## How to take part\n\nRound 1\n")
+        out = self.ok("read", BOARD)
+        self.assertIn("Round: 2\n", out.split("\n\n")[1])
+        self.assertEqual(self.round_lines(), ["Round 2"])
+        self.assertIn("Round: 3\n", self.ok("read", BOARD))
+        self.assertEqual(self.round_lines(), ["Round 3"])
+        self.assertEqual(self.github.posts(), [])
+
+    def test_a_board_with_no_round_line_is_in_round_1(self):
+        self.assertEqual(self.round_lines(), [])
+        self.github.backed(self.q21, "percy-ng", "nhathoang-mindera")
+        self.ok("settle", BOARD, "Q21", "In the response body.")
+        self.assertEqual(self.github.posts()[0]["body"], "🤖 ✅ Settled (round 1): In the response body.")
+        self.assertEqual(self.round_lines(), ["Round 1"])
+        self.assertIn("Round: 2\n", self.ok("read", BOARD))
+        self.assertEqual(self.round_lines(), ["Round 2"])
+
+    def test_printing_closed_threads_starts_no_round(self):
+        self.assertIn("Round: 1\n", self.ok("read", BOARD, "--all"))
+        self.ok("read", BOARD, "Q21")
+        self.assertEqual(self.github.writes, [])
+
+    def test_a_closed_board_starts_no_round(self):
+        self.github.board.update(closed=True, stateReason="RESOLVED")
+        self.assertIn("Round: 1\n", self.ok("read", BOARD))
+        self.assertEqual(self.github.writes, [])
+
+    def test_dry_run_shows_the_round_and_sends_nothing(self):
+        out = self.ok("--dry-run", "read", BOARD)
+        self.assertIn("--- would rewrite the board body ---", out)
+        self.assertIn("\nRound 2\n", out)
+        self.assertIn("Q21 open:", out)
+        self.assertEqual(self.github.writes, [])
+
+    def test_the_round_stays_through_the_other_commands_of_a_run(self):
+        self.ok("read", BOARD)
+        self.ok("context", BOARD, "--waiting", "- Rollout: waits on Q21")
+        self.ok("fact", BOARD, "Q21", "it is in the header today.")
+        self.assertEqual(self.round_lines(), ["Round 2"])
+
+    def test_each_closing_marker_records_its_round(self):
+        self.github.backed(self.q21, "percy-ng", "nhathoang-mindera")
+        comment = self.github.comment("The search should page too.", login="percy-ng", at=EARLIER)
+        self.ok("read", BOARD)
+        self.ok("settle", BOARD, "Q21", "In the response body.")
+        self.ok("read", BOARD)
+        self.github.ask(22, "Page size")
+        self.ok("reask", BOARD, "Q22", "--title", "Page size, again", "--body", "b", "--recommend", "r")
+        self.github.comment("withdraw", under=self.github.thread(23))
+        self.ok("withdraw", BOARD, "Q23")
+        self.ok("ask", BOARD, "--title", "Paging the search", "--body", "b", "--recommend", "r", "--from", "C1",
+                "--backs", "Yes")
+        self.assertEqual([post["body"] for post in self.github.posts() if not post["body"].startswith("🤖 ❓")],
+                         ["🤖 ✅ Settled (round 2): In the response body.",
+                          "🤖 ↪️ Asked again as Q23 (round 3)",
+                          f"🤖 🚫 Withdrawn by @{self.github.viewer} (round 3)",
+                          "🤖 ↪️ Asked as Q24 (round 3). This comment counts as @percy-ng's agreement for: Yes"])
+        out = self.ok("read", BOARD, "--all")
+        self.assertIn("Q21 settled: Where the cursor lives\n  decision: In the response body.\n", out)
+        self.assertIn("Q22 asked again as Q23: Page size\n", out)
+        self.assertIn(f"Q23 withdrawn by @{self.github.viewer}: Page size, again\n", out)
+        self.assertIn("that became this question, backs: Yes\n", self.section(out, "Q24 "))
+        self.assertIn("· C1, asked as Q24", out)
+
+
+class Hiding(BareQuestion):
+    LATER = "2027-01-06T09:00:00Z"
+    SETTLED = "🤖 ✅ Settled (round 2): In the response body."
+
+    def setUp(self):
+        super().setUp()
+        self.github.backed(self.q21, "percy-ng", "nhathoang-mindera")
+
+    def in_round(self, number):
+        self.github.board["body"] = self.github.board["body"].replace(
+            "## How to take part\n", f"## How to take part\n\nRound {number}\n")
+
+    def a_run(self):
+        self.ok("read", BOARD)
+        return self.ok("context", BOARD)
+
+    def written(self, kind):
+        return [w for w in self.github.writes if w["write"] == kind]
+
+    def test_a_settled_thread_is_hidden_as_resolved_in_the_third_round_after_it_closed(self):
+        self.ok("read", BOARD)
+        self.ok("settle", BOARD, "Q21", "In the response body.")
+        self.assertEqual(self.github.posts()[0]["body"], self.SETTLED)
+        self.ok("context", BOARD)
+        self.a_run()
+        self.a_run()
+        self.assertEqual(self.written("hide"), [])
+        out = self.a_run()
+        self.assertIn("Round 5\n", self.github.board["body"])
+        self.assertIn("Hidden as resolved: Q21 and its 3 replies.", out)
+        self.assertEqual(self.github.hidden_as(self.q21), ["RESOLVED"] * 4)
+        self.assertEqual([w["subjectId"] for w in self.written("hide")],
+                         [node["id"] for node in self.github.whole(self.q21)])
+        self.assertIn(f"- **Q21 Where the cursor lives**: In the response body. ([thread]({self.q21['url']}))",
+                      self.github.board["body"].split("## Decisions so far")[1])
+        self.a_run()
+        self.assertEqual(len(self.written("hide")), 4)
+
+    def test_asked_again_withdrawn_and_asked_as_threads_are_hidden_as_outdated(self):
+        q22, q23 = self.github.ask(22, "Page size"), self.github.ask(23, "Page size, again")
+        self.github.comment("🤖 ↪️ Asked again as Q23 (round 2)", under=q22)
+        self.github.comment("🤖 🚫 Withdrawn by @percy-ng (round 2)", under=q23)
+        comment = self.github.comment("The search should page too.", login="percy-ng", at=EARLIER)
+        self.github.comment("🤖 ↪️ Asked as Q21 (round 2). This comment counts as @percy-ng's agreement for: Yes", under=comment)
+        self.in_round(5)
+        out = self.ok("context", BOARD)
+        for thread in (q22, q23, comment):
+            self.assertEqual(self.github.hidden_as(thread), ["OUTDATED"] * 2)
+        self.assertEqual(self.github.hidden_as(self.q21), [None] * 3)
+        self.assertIn("Hidden as outdated: Q22 and its 1 reply.", out)
+        self.assertIn("Hidden as outdated: C1 and its 1 reply.", out)
+
+    def test_a_team_reply_or_thumb_newer_than_the_marker_keeps_the_thread_shown(self):
+        marker = self.github.comment(self.SETTLED, under=self.q21)
+        q22 = self.github.ask(22, "Page size")
+        self.github.comment("🤖 ✅ Settled (round 2): 50.", under=q22)
+        self.github.comment("No: 100", login="percy-ng", under=q22, at=self.LATER)
+        marker["reactions"] = thumbs("nhathoang-mindera", at=self.LATER)
+        self.in_round(9)
+        self.ok("context", BOARD)
+        self.assertEqual(self.written("hide"), [])
+
+    def test_a_later_reply_of_the_agent_or_an_outsider_is_hidden_with_the_thread(self):
+        self.github.comment(self.SETTLED, under=self.q21)
+        self.github.comment("🤖 Docs PR: https://example.com/1", under=self.q21, at=self.LATER)
+        self.github.comment("Buy my coins", login="passer-by", association="NONE", under=self.q21, at=self.LATER)
+        self.q21["reactions"] = thumbs("passer-by", at=self.LATER)
+        self.in_round(5)
+        self.ok("context", BOARD)
+        self.assertEqual(self.github.hidden_as(self.q21), ["RESOLVED"] * 6)
+
+    def test_a_thread_whose_marker_has_no_round_is_never_hidden(self):
+        self.github.comment("🤖 ✅ Settled: In the response body.", under=self.q21)
+        self.in_round(50)
+        self.ok("context", BOARD)
+        self.assertEqual(self.written("hide"), [])
+
+    def test_dry_run_shows_what_would_be_hidden_and_sends_nothing(self):
+        self.github.comment(self.SETTLED, under=self.q21)
+        self.in_round(5)
+        out = self.ok("--dry-run", "context", BOARD)
+        self.assertIn("--- would hide Q21 and its 3 replies as resolved ---", out)
+        self.assertEqual(self.github.writes, [])
+
+    def test_a_hide_github_refuses_stops_the_command_and_the_next_one_hides_the_rest(self):
+        self.github.comment(self.SETTLED, under=self.q21)
+        self.in_round(5)
+        self.ok("context", BOARD)
+        for node in self.github.whole(self.q21)[1:]:
+            node.update(isMinimized=False)
+        self.github.fail_next_write = "lost"
+        code, out, err = self.run_board("context", BOARD)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("Q21", err)
+        self.assertIn("run the command again", err)
+        self.ok("context", BOARD)
+        self.assertEqual(self.github.hidden_as(self.q21), ["RESOLVED"] * 4)
+
+    def test_a_hidden_thread_is_unhidden_whole_before_it_reopens(self):
+        self.github.comment(self.SETTLED, under=self.q21)
+        self.github.hide(self.q21)
+        out = self.ok("reopen", BOARD, "Q21", "--because", "a reply under Q3 contradicts it")
+        self.assertEqual([w["write"] for w in self.github.writes], ["unhide"] * 4 + ["reply", "body"])
+        self.assertEqual(self.github.hidden_as(self.q21), [None] * 5)
+        self.assertIn("Shown again: Q21 and its 3 replies.", out)
+
+    def test_a_team_reply_in_a_hidden_thread_unhides_it_at_the_start_of_the_next_run(self):
+        self.github.comment(self.SETTLED, under=self.q21)
+        q22 = self.github.ask(22, "Page size")
+        self.github.comment("🤖 🚫 Withdrawn by @percy-ng (round 2)", under=q22)
+        self.github.hide(self.q21)
+        self.github.hide(q22, "OUTDATED")
+        self.github.comment("We still need this decided", login="percy-ng", under=q22, at=self.LATER)
+        out = self.ok("read", BOARD)
+        self.assertEqual(self.github.hidden_as(q22), [None] * 3)
+        self.assertEqual(self.github.hidden_as(self.q21), ["RESOLVED"] * 4)
+        self.assertIn("Shown again: Q22 and its 2 replies.", out)
+        self.assertIn("We still need this decided", self.section(out, "Q22 "))
+        self.ok("reopen", BOARD, "Q22")
+        self.assertEqual(self.github.posts()[-1]["body"], "🤖 🔄 Reopened")
+
+    def test_finish_and_abandon_leave_hidden_threads_hidden_and_hide_nothing(self):
+        self.github.comment(self.SETTLED, under=self.q21)
+        self.github.hide(self.q21)
+        q22 = self.github.ask(22, "Page size")
+        self.github.comment("🤖 ✅ Settled (round 2): 50.", under=q22)
+        self.github.comment("🤖 🏁 **Summary.** Every question is settled.")
+        self.in_round(9)
+        self.ok("finish", BOARD)
+        self.github.open_board()
+        self.ok("read", BOARD, "--abandon", "The ticket was dropped.")
+        self.assertEqual(self.written("hide") + self.written("unhide"), [])
+        self.assertEqual(self.github.hidden_as(self.q21), ["RESOLVED"] * 4)
+        self.assertEqual(self.github.hidden_as(q22), [None] * 2)
+
+
 class Start(BoardTest):
     ARGS = ("start", "--title", "paging the PDP", "--topic", "How the PDP pages.", "--context", "It returns 10 today.")
     HOME_ID = "R_kgDOWA5P2Q"
@@ -1037,7 +1323,7 @@ class Start(BoardTest):
         self.assertTrue(board["body"].startswith(
             f"> 🤖 Async grilling session, run with `/grill-async`. Started by @{self.github.viewer}. Source ticket: #39\n\n"
             "## Topic\n\nHow the PDP pages.\n\n## Context\n\nIt returns 10 today.\n\n## How to take part\n\n"
-            "Agreements needed: 2\n\n"))
+            "Agreements needed: 2\n\nRound 1\n\n"))
         self.assertTrue(board["body"].endswith(
             "## Open\n\nNo question is open.\n\n## Decisions so far\n\nNone yet.\n\n## Waiting\n\n- Rollout: waits on Q1"))
         self.assertEqual(comment["issue"], "Mindera/Alfie-Home#39")
@@ -1189,7 +1475,7 @@ class FailedPost(OpenBoard):
         self.github.ask(22, "Cursor, again")
         out = self.ok("reask", BOARD, "Q21", "--title", "Cursor, again", "--body", "b", "--recommend", "r")
         marker, = self.github.posts()
-        self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], "🤖 ↪️ Asked again as Q22"))
+        self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], "🤖 ↪️ Asked again as Q22 (round 1)"))
         self.assertIn("Q22", out)
 
     def test_a_board_that_landed_is_not_created_twice(self):

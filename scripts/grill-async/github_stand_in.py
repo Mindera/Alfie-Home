@@ -71,6 +71,7 @@ class GitHub:
         self.skill_files = skill_folder()
         self.skill_check_fails = False
         self._ids = 0
+        self.clock = NOW
 
         self.dir = tempfile.mkdtemp(prefix="gh", dir="/tmp")
         with open(os.path.join(self.dir, "config.yml"), "w") as config:
@@ -102,9 +103,9 @@ class GitHub:
     def open_board(self):
         self.board["closed"], self.board["stateReason"] = False, None
 
-    def comment(self, body, login=None, association="MEMBER", at=NOW, under=None):
+    def comment(self, body, login=None, association="MEMBER", at=None, under=None):
         self._ids += 1
-        node = {"id": f"DC_new{self._ids}", "body": body, "createdAt": at,
+        node = {"id": f"DC_new{self._ids}", "body": body, "createdAt": at or self.clock,
                 "url": f"{self.board['url']}#discussioncomment-new{self._ids}",
                 "author": {"login": login or self.viewer}, "authorAssociation": association,
                 "reactions": thumbs()}
@@ -136,6 +137,16 @@ class GitHub:
         for login in logins:
             self.comment("Yes", login=login, under=question)
 
+    def whole(self, thread):
+        return [thread, *thread["replies"]["nodes"]]
+
+    def hide(self, thread, reason="RESOLVED"):
+        for node in self.whole(thread):
+            node.update(isMinimized=True, minimizedReason=reason)
+
+    def hidden_as(self, thread):
+        return [node.get("minimizedReason") if node.get("isMinimized") else None for node in self.whole(thread)]
+
     def posts(self):
         return [w for w in self.writes if w["write"] in ("question", "reply")]
 
@@ -157,9 +168,16 @@ class GitHub:
                                 "body": variables["body"]},
                                lambda: self.comment(variables["body"], under=under),
                                lambda node: {"addDiscussionComment": {"comment": node}})
+        if "minimizeComment" in query:
+            hide = "unminimizeComment" not in query
+            node = next(n for t in self.threads for n in self.whole(t) if n["id"] == variables["subjectId"])
+            return self._write({"write": "hide" if hide else "unhide", **variables},
+                               lambda: node.update(isMinimized=hide, minimizedReason=variables.get("classifier")),
+                               lambda _: {"minimizeComment": {"minimizedComment": {"isMinimized": True}}} if hide
+                               else {"unminimizeComment": {"unminimizedComment": {"isMinimized": False}}})
         if "updateDiscussion" in query:
             return self._write({"write": "body", "body": variables["body"]},
-                               lambda: self.board.update(body=variables["body"]),
+                               lambda: self.board.update(body=variables["body"], lastEditedAt=self.clock),
                                lambda _: {"updateDiscussion": {"discussion": {"id": self.board["id"]}}})
         if "closeDiscussion" in query:
             reason = re.search(r"reason:(\w+)", query).group(1)
