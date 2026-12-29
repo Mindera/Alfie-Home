@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "alfie-home-19.json")
 SKILL_DIR = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", "..", ".agents", "skills", "grill-async"))
 NOW = "2027-01-05T09:00:00Z"
+HOME = "Mindera/Alfie-Home"
 ISSUE_COMMENT = "https://github.com/Mindera/Alfie-Home/issues/39#issuecomment-1"
 NEW_BOARD = "https://github.com/Mindera/Alfie-Home/discussions/77"
 
@@ -56,6 +57,11 @@ class GitHub:
         self.permissions = {}
         self.issue_comments = []
         self.recent_discussions = []
+        self.boards = {}
+        self.discussions_off = set()
+        self.searched = []
+        self.unlisted = set()
+        self.other_requests = []
         self.writes = []
         self.requests = 0
         self.skill_checks = []
@@ -108,6 +114,15 @@ class GitHub:
             under["replies"]["nodes"].append(node)
         return node
 
+    def earlier_board(self, repo, number, source, closed_as=None, comments=()):
+        url = f"https://github.com/{repo}/discussions/{number}"
+        self.boards.setdefault(repo, []).append({
+            "url": url, "closed": closed_as is not None, "stateReason": closed_as,
+            "body": f"> 🤖 Async grilling session, run with `/grill-async`. Started by @{self.viewer}."
+                    f" Source ticket: {source}\n\n## Topic\n\nAn earlier session.",
+            "comments": {"nodes": [{"body": body, "authorAssociation": "MEMBER"} for body in comments]}})
+        return url
+
     def ask(self, number, title="A new question", at=NOW):
         return self.comment(f"🤖 ❓ **Q{number}** - **{title}**: which way?\n\n➡️ The first way.", at=at)
 
@@ -141,8 +156,9 @@ class GitHub:
                                lambda: self.board.update(body=variables["body"]),
                                lambda _: {"updateDiscussion": {"discussion": {"id": self.board["id"]}}})
         if "closeDiscussion" in query:
-            return self._write({"write": "close", "reason": re.search(r"reason:(\w+)", query).group(1)},
-                               lambda: self.board.update(closed=True, stateReason="RESOLVED"),
+            reason = re.search(r"reason:(\w+)", query).group(1)
+            return self._write({"write": "close", "reason": reason},
+                               lambda: self.board.update(closed=True, stateReason=reason),
                                lambda _: {"closeDiscussion": {"discussion": {"closed": True}}})
         if "createDiscussion" in query:
             created = {"id": "D_new", "number": 77, "title": variables["title"], "body": variables["body"],
@@ -165,9 +181,19 @@ class GitHub:
             page["nodes"] = [self._thread_page(t, size("replies")) for t in page["nodes"]]
             return {"viewer": {"login": self.viewer},
                     "repository": {"discussion": {**self.board, "comments": page}}}
+        repo = f"{variables.get('owner')}/{variables.get('repo')}"
+        if "discussions(first:100" in query:
+            if repo in self.unlisted:
+                return None
+            self.searched.append(repo)
+            return {"repository": {"discussions": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                                   "nodes": self.boards.get(repo, [])}}}
         if "discussionCategories" in query:
             return {"viewer": {"login": self.viewer},
                     "repository": {**self.repository, "discussion": None,
+                                   "id": self.repository["id"] if repo == HOME else f"R_{repo}",
+                                   "hasDiscussionsEnabled": self.repository["hasDiscussionsEnabled"]
+                                   and repo not in self.discussions_off,
                                    "discussions": {"nodes": self.recent_discussions}}}
         return {"viewer": {"login": self.viewer}}
 
@@ -192,6 +218,7 @@ class GitHub:
                                 "body": payload["body"]},
                                lambda: self.issue_comments.append({**self.writes[-1], "html_url": ISSUE_COMMENT}),
                                lambda _: {"html_url": ISSUE_COMMENT})
+        self.other_requests.append(f"{method} {path}")
         return None
 
     def _handler(github):

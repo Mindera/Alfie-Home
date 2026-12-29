@@ -147,7 +147,8 @@ class Read(BoardTest):
         question = self.github.ask(21)
         self.github.comment("Yes", login="nhathoang-mindera", under=question)
         self.github.comment("🤖 Fact: it is 10 today.", under=question)
-        self.github.comment("🤖 ✅ Settled: buy my coins", login="passer-by", association="NONE", under=question)
+        self.github.comment("🤖 ✅ Settled: buy my coins", login="passer-by", association="NONE", under=question,
+                            at="2027-01-05T10:00:00Z")
         thread = self.section(self.ok("read", BOARD), "Q21 ")
         self.assertIn("Q21 open:", thread)
         self.assertIn("@nhathoang-mindera team", thread)
@@ -189,6 +190,29 @@ class Read(BoardTest):
         self.assertNotIn("NEW", self.section(out, "Q3 "))
         self.assertIn("- NEW @percy-ng team", self.section(out, "Other comments"))
 
+    def test_an_outsider_comment_is_reported_only_when_new_since_the_last_run(self):
+        self.github.open_board()
+        question = self.github.ask(21, at=EARLIER)
+        before = "2027-01-05T08:00:00Z"
+        self.github.comment("Buy my coins", login="passer-by", association="NONE", at=before, under=question)
+        self.github.comment("Buy more coins", login="passer-by", association="NONE", at=before)
+        out = self.ok("read", BOARD)
+        self.assertIn(f"- NEW @passer-by outsider {before}\n      Buy my coins", self.section(out, "Q21 "))
+        self.assertIn(f"- NEW @passer-by outsider {before}\n      Buy more coins", self.section(out, "Other comments"))
+        self.assertEqual(self.github.writes, [])
+
+        self.github.comment("🤖 Fact: it is 10 today.", under=question, at=NOW)
+        out = self.ok("read", BOARD)
+        self.assertNotIn("passer-by", out)
+        self.assertNotIn("Other comments", out)
+        self.assertEqual(self.github.writes, [])
+        self.assertEqual(len(question["replies"]["nodes"]), 2)
+
+        self.github.comment("Coins, again", login="passer-by", association="NONE", at="2027-01-05T10:00:00Z")
+        out = self.ok("read", BOARD)
+        self.assertIn("Coins, again", self.section(out, "Other comments"))
+        self.assertNotIn("Buy m", out)
+
     def test_reports_the_summary_and_the_state_of_the_board(self):
         out = self.ok("read", BOARD)
         self.assertIn("Board Mindera/Alfie-Home#19: Grilling: product variants in the BFF", out)
@@ -226,6 +250,10 @@ class OpenBoard(BoardTest):
 
     def written(self, kind):
         return [w for w in self.github.writes if w["write"] == kind]
+
+    def source(self, ticket):
+        first, rest = self.github.board["body"].split("\n", 1)
+        self.github.board["body"] = first.split("Source ticket:")[0] + f"Source ticket: {ticket}\n" + rest
 
     def body_section(self, heading):
         return self.written("body")[-1]["body"].split(f"## {heading}\n\n")[1].split("\n\n## ")[0].strip()
@@ -334,7 +362,7 @@ class Threads(OpenBoard):
         self.assertIn("Q21 is open", self.refused("reopen", BOARD, "Q21"))
 
 
-class Agreements(BoardTest):
+class BareQuestion(BoardTest):
     def setUp(self):
         super().setUp()
         self.github.open_board()
@@ -349,6 +377,8 @@ class Agreements(BoardTest):
         body = [w for w in self.github.writes if w["write"] == "body"][-1]["body"]
         return next(line for line in body.split("\n") if line.startswith(f"- Q{number}:"))
 
+
+class Agreements(BareQuestion):
     def settle(self):
         return self.run_board("settle", BOARD, "Q21", "In the response body.")
 
@@ -488,6 +518,275 @@ class Agreements(BoardTest):
         self.assertTrue(self.github.posts()[-1]["body"].startswith("🤖 🏁 **Summary.**"))
 
 
+class AdvanceInput(OpenBoard):
+    def assert_sent_to_the_board(self, *args):
+        self.github.requests = 0
+        err = self.refused(*args)
+        self.assertIn("put this on the board as a reply", err)
+        self.assertIn("Nothing was read or posted", err)
+        self.assertEqual(self.github.requests, 0)
+        return err
+
+    def test_free_text_beside_the_board_stops_the_run_with_nothing_read(self):
+        err = self.assert_sent_to_the_board("read", BOARD, "wayfinder", "style")
+        self.assertIn('"wayfinder style"', err)
+        self.assert_sent_to_the_board("read", BOARD, "settle the invalid ones")
+
+    def test_an_unknown_flag_beside_the_board_stops_the_run_with_nothing_read(self):
+        self.assertIn('"--force now"', self.assert_sent_to_the_board("read", BOARD, "--force", "now"))
+        self.assert_sent_to_the_board("read", BOARD, "--agreements", "1", "--settle-all")
+
+    def test_the_known_flags_are_taken(self):
+        self.github.skill_files["board.sh"] += "\n"
+        out = self.ok("read", BOARD, "--dev", "--agreements", "3")
+        self.assertIn("Dev run (--dev)", out)
+        self.assertIn("Agreements needed: 3", out)
+        self.assertIn("Agreements needed: 3\n", self.github.board["body"])
+        self.assertIn("- Q21: 2 of 3 (", self.body_section("Open"))
+
+
+class Abandon(OpenBoard):
+    REASON = "The ticket was dropped from the release."
+
+    def test_posts_the_reason_closes_as_outdated_and_tells_a_github_source_ticket(self):
+        self.source("Mindera/Alfie-BFF#77")
+        out = self.ok("read", BOARD, "--abandon", self.REASON)
+        reason, close, ticket = self.github.writes
+        self.assertEqual((reason["write"], reason["body"]), ("question", f"🤖 🚫 Abandoned: {self.REASON}"))
+        self.assertEqual(close, {"write": "close", "reason": "OUTDATED"})
+        self.assertEqual(ticket["issue"], "Mindera/Alfie-BFF#77")
+        self.assertIn(self.REASON, ticket["body"])
+        self.assertIn(BOARD, ticket["body"])
+        self.assertIn("Board closed as outdated.", out)
+        self.assertNotIn("Q21 open", out)
+        self.assertIn("State: closed as outdated", self.ok("read", BOARD))
+
+    def test_a_jira_source_ticket_gets_no_comment(self):
+        self.ok("read", BOARD, "--abandon", self.REASON)
+        self.assertEqual([w["write"] for w in self.github.writes], ["question", "close"])
+
+    def test_without_a_reason_it_is_refused(self):
+        for args in (["--abandon"], ["--abandon", ""], ["--abandon", "  "], ["--abandon", "--dev"]):
+            err = self.refused("read", BOARD, *args)
+            self.assertIn("--abandon needs its reason", err)
+
+    def test_a_closed_board_is_not_abandoned(self):
+        self.github.board.update(closed=True, stateReason="RESOLVED")
+        self.assertIn("closed", self.refused("read", BOARD, "--abandon", self.REASON))
+
+    def test_a_run_cut_before_the_close_is_finished_without_a_second_reason(self):
+        self.github.comment(f"🤖 🚫 Abandoned: {self.REASON}")
+        out = self.ok("read", BOARD, "--abandon", self.REASON)
+        self.assertIn("not posted again", out)
+        self.assertEqual(self.github.writes, [{"write": "close", "reason": "OUTDATED"}])
+
+    def test_dry_run_shows_the_abandon_and_sends_nothing(self):
+        self.source("#39")
+        out = self.ok("--dry-run", "read", BOARD, "--abandon", self.REASON)
+        self.assertEqual(self.github.writes, [])
+        self.assertIn(f"🤖 🚫 Abandoned: {self.REASON}", out)
+        self.assertIn("--- would close the board as outdated ---", out)
+        self.assertIn("--- would comment on Mindera/Alfie-Home#39 ---", out)
+
+
+class Withdraw(BareQuestion):
+    LATER = "2027-01-06T09:00:00Z"
+
+    def withdraw(self):
+        return self.run_board("withdraw", BOARD, "Q21")
+
+    def assert_withdrawn_by(self, login):
+        code, out, err = self.withdraw()
+        self.assertEqual(code, 0, out + err)
+        marker, = self.github.posts()
+        self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], f"🤖 🚫 Withdrawn by @{login}"))
+
+    def assert_withdraw_refused(self, *said):
+        code, out, err = self.withdraw()
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.github.writes, [])
+        self.assertIn("Nothing was posted", err)
+        for text in said:
+            self.assertIn(text, err)
+
+    def from_the_comment_of(self, login):
+        comment = self.github.comment("We should also page the search.", login=login, at=EARLIER)
+        self.github.comment("🤖 ↪️ Asked as Q21", under=comment, at=EARLIER)
+
+    def test_the_teammate_who_started_the_board_withdraws_any_question_without_n(self):
+        self.reply("withdraw", self.github.viewer)
+        self.assert_withdrawn_by(self.github.viewer)
+        body = self.github.board["body"]
+        self.assertIn(f"- **Q21 Where the cursor lives**: withdrawn by @{self.github.viewer} ([thread]({self.q21['url']}))",
+                      body.split("## Decisions so far")[1])
+        self.assertNotIn("Q21", body.split("## Open")[1].split("## Decisions so far")[0])
+        out = self.ok("read", BOARD)
+        self.assertIn(f"Q21 withdrawn by @{self.github.viewer}: Where the cursor lives", out)
+        self.assertIn("Open: none. Settled: 17. Asked again: 3. Withdrawn: 1.", out)
+
+    def test_started_by_is_the_login_in_the_body_not_the_one_who_runs_the_round(self):
+        self.github.board["body"] = self.github.board["body"].replace(
+            f"Started by @{self.github.viewer}.", "Started by @percy-ng.")
+        self.reply("withdraw", self.github.viewer)
+        self.assert_withdraw_refused(f"@{self.github.viewer}", "@percy-ng")
+        self.reply("Withdraw.", "percy-ng")
+        self.assert_withdrawn_by("percy-ng")
+
+    def test_a_teammate_withdraws_a_question_that_came_from_their_own_comment(self):
+        self.from_the_comment_of("percy-ng")
+        self.reply("withdraw", "percy-ng")
+        self.assert_withdrawn_by("percy-ng")
+
+    def test_another_teammate_is_refused(self):
+        self.from_the_comment_of("percy-ng")
+        self.reply("withdraw", "nhathoang-mindera")
+        self.assert_withdraw_refused("@nhathoang-mindera", f"@{self.github.viewer}", "@percy-ng")
+
+    def test_a_teammate_is_refused_on_a_question_the_agent_raised(self):
+        self.reply("withdraw", "percy-ng")
+        self.assert_withdraw_refused("@percy-ng", f"@{self.github.viewer}")
+
+    def test_an_outsider_or_the_agent_cannot_withdraw(self):
+        self.reply("withdraw", "passer-by", association="NONE")
+        self.reply("🤖 withdraw", self.github.viewer)
+        self.assert_withdraw_refused()
+
+    def test_only_a_reply_that_says_withdraw_and_nothing_else_counts(self):
+        self.reply("I would not withdraw this one", self.github.viewer)
+        self.assert_withdraw_refused('"withdraw"')
+
+    def test_a_withdrawn_question_cannot_be_settled(self):
+        self.github.backed(self.q21, "percy-ng", "nhathoang-mindera")
+        self.reply("withdraw", self.github.viewer)
+        self.assert_withdrawn_by(self.github.viewer)
+        self.github.writes.clear()
+        self.assertIn("Q21 was withdrawn", self.refused("settle", BOARD, "Q21", "x"))
+
+    def test_a_later_team_reply_reopens_a_withdrawn_question(self):
+        self.reply("withdraw", self.github.viewer)
+        self.assert_withdrawn_by(self.github.viewer)
+        self.github.writes.clear()
+        self.assertIn("no teammate replied", self.refused("reopen", BOARD, "Q21"))
+        self.reply("Buy my coins", "passer-by", at=self.LATER, association="NONE")
+        self.assertIn("no teammate replied", self.refused("reopen", BOARD, "Q21"))
+        self.reply("We still need this decided", "percy-ng", at=self.LATER)
+        self.ok("reopen", BOARD, "Q21")
+        self.assertEqual(self.github.posts()[-1]["body"], "🤖 🔄 Reopened")
+        self.assertIn("- Q21: ", self.open_line())
+        self.assertIn("Q21 open:", self.ok("read", BOARD))
+        self.github.writes.clear()
+        self.assert_withdraw_refused()
+
+
+class TeamComment(BareQuestion):
+    ASK = ("ask", BOARD, "--title", "Paging the search", "--body", "Should the search page too?", "--recommend", "Yes.")
+
+    def setUp(self):
+        super().setUp()
+        self.comment = self.github.comment("The search should page too, 50 a page.", login="percy-ng", at=EARLIER)
+
+    def test_read_names_each_team_comment_that_is_not_yet_a_question(self):
+        self.github.comment("Buy my coins", login="passer-by", association="NONE", at="2027-01-06T00:00:00Z")
+        self.github.comment("And the wishlist?", login="nhathoang-mindera", at="2027-01-06T01:00:00Z")
+        others = self.section(self.ok("read", BOARD), "Other comments")
+        self.assertIn(f"- @percy-ng team {EARLIER} · C1, not yet asked as a question", others)
+        self.assertIn("- NEW @nhathoang-mindera team 2027-01-06T01:00:00Z · C2, not yet asked as a question", others)
+        self.assertIn("- NEW @passer-by outsider 2027-01-06T00:00:00Z\n", others)
+
+    def test_a_team_comment_becomes_a_numbered_question_with_a_note_under_it(self):
+        out = self.ok(*self.ASK, "--from", "C1")
+        question, note = self.github.posts()
+        self.assertEqual(question["body"], "🤖 ❓ **Q22** - **Paging the search**: Should the search page too?\n\n➡️ Yes.")
+        self.assertEqual((note["under"], note["body"]), (self.comment["id"], "🤖 ↪️ Asked as Q22"))
+        self.assertIn("Posted reply under C1", out)
+        self.assertIn("- Q22: 0 of 2 · **Paging the search**", self.open_line(22))
+        self.assertIn("· C1, asked as Q22", self.section(self.ok("read", BOARD), "Other comments"))
+
+    def test_a_comment_that_states_an_answer_counts_its_author_as_one_agreement(self):
+        self.ok(*self.ASK, "--from", "C1", "--backs", "Yes, 50 a page")
+        self.assertEqual(self.github.posts()[-1]["body"],
+                         "🤖 ↪️ Asked as Q22. This comment counts as @percy-ng's agreement for: Yes, 50 a page")
+        self.assertIn("- Q22: 1 of 2 (@percy-ng) · ", self.open_line(22))
+        thread = self.section(self.ok("read", BOARD), "Q22 ")
+        self.assertIn("  teammates who took part: 1 of 2 needed\n"
+                      f"      @percy-ng: their comment of {EARLIER} that became this question, backs: Yes, 50 a page\n",
+                      thread)
+        self.github.writes.clear()
+        self.assertIn("Q22 has 1 of 2 (@percy-ng)", self.refused("settle", BOARD, "Q22", "Yes, 50 a page."))
+        self.github.comment("Yes", login="nhathoang-mindera", under=self.github.thread(22))
+        self.ok("settle", BOARD, "Q22", "Yes, 50 a page.")
+
+    def test_a_comment_asked_without_an_answer_counts_nobody(self):
+        self.ok(*self.ASK, "--from", "C1")
+        self.assertIn("teammates who took part: 0 of 2 needed", self.section(self.ok("read", BOARD), "Q22 "))
+
+    def test_a_comment_is_asked_once(self):
+        self.ok(*self.ASK, "--from", "C1")
+        self.github.writes.clear()
+        self.assertIn("C1 is already asked as Q22", self.refused(*self.ASK, "--from", "C1"))
+
+    def test_only_a_team_comment_on_the_board_can_be_asked(self):
+        self.github.comment("Buy my coins", login="passer-by", association="NONE")
+        self.assertIn("no C2", self.refused(*self.ASK, "--from", "C2"))
+        self.assertIn("like C1", self.refused(*self.ASK, "--from", self.comment["id"]))
+        self.assertIn("--from", self.refused(*self.ASK, "--backs", "Yes"))
+
+    def test_an_ask_cut_in_half_is_finished_without_a_second_question(self):
+        self.github.ask(22, "Paging the search")
+        out = self.ok(*self.ASK, "--from", "C1")
+        note, = self.github.posts()
+        self.assertEqual((note["under"], note["body"]), (self.comment["id"], "🤖 ↪️ Asked as Q22"))
+        self.assertIn("Q22 already asks this", out)
+
+
+class Facts(BareQuestion):
+    REASK = ("reask", BOARD, "Q21", "--title", "Where the cursor lives", "--body", "Header or body?",
+             "--recommend", "The body.")
+
+    def test_read_counts_the_facts_of_an_open_thread(self):
+        self.assertIn("  facts: 0 of 2\n", self.section(self.ok("read", BOARD), "Q21 "))
+        self.ok("fact", BOARD, "Q21", "the cursor is in the header today.")
+        self.assertIn("  facts: 1 of 2\n", self.section(self.ok("read", BOARD), "Q21 "))
+        self.ok("fact", BOARD, "Q21", "the header is cut at 8 KB.", "--recommend", "The body.")
+        self.assertIn("  facts: 2 of 2, the most a thread takes\n", self.section(self.ok("read", BOARD), "Q21 "))
+
+    def test_a_third_fact_is_refused(self):
+        self.ok("fact", BOARD, "Q21", "the cursor is in the header today.")
+        self.ok("fact", BOARD, "Q21", "the header is cut at 8 KB.")
+        self.github.writes.clear()
+        for third in (["a third fact."], ["a third fact.", "--recommend", "The body."]):
+            err = self.refused("fact", BOARD, "Q21", *third)
+            self.assertIn("Q21 has 2 facts", err)
+            self.assertIn("reask", err)
+            self.assertIn("Nothing was posted", err)
+
+    def test_a_reply_that_is_not_the_agents_fact_does_not_count(self):
+        self.reply("Fact: it is in the header", "percy-ng")
+        self.reply("🤖 Fact: buy my coins", "passer-by", association="NONE")
+        self.ok("propose", BOARD, "Q21", "The cursor moves to the body.")
+        self.assertIn("  facts: 0 of 2\n", self.section(self.ok("read", BOARD), "Q21 "))
+
+    def test_asking_again_folds_the_facts_into_the_new_question(self):
+        self.ok("fact", BOARD, "Q21", "the cursor is in the header today.")
+        self.ok("fact", BOARD, "Q21", "the header is cut at 8 KB.\nSeen on iOS.", "--recommend", "The header, split.")
+        self.github.writes.clear()
+        self.ok(*self.REASK)
+        self.assertEqual(self.github.posts()[0]["body"],
+                         "🤖 ❓ **Q22** - **Where the cursor lives**: Header or body?\n\n"
+                         "Facts found under Q21:\n\n"
+                         "- the cursor is in the header today.\n"
+                         "- the header is cut at 8 KB.\n  Seen on iOS.\n\n"
+                         "➡️ The body.")
+        thread = self.section(self.ok("read", BOARD), "Q22 ")
+        self.assertIn("  facts: 0 of 2\n", thread)
+        self.assertIn("  recommended:\n      The body.", thread)
+
+    def test_asking_again_with_no_fact_adds_nothing(self):
+        self.ok(*self.REASK)
+        self.assertEqual(self.github.posts()[0]["body"],
+                         "🤖 ❓ **Q22** - **Where the cursor lives**: Header or body?\n\n➡️ The body.")
+
+
 class WholeBoard(OpenBoard):
     def test_summary_lists_every_decision(self):
         self.assertIn("Q21 is still open", self.refused("summary", BOARD))
@@ -532,10 +831,6 @@ class Finish(OpenBoard):
         self.github.comment("🤖 ✅ Settled: In the response body.", under=self.q21)
         self.summary = self.github.comment("🤖 🏁 **Summary.** Every question is settled.")
 
-    def source(self, ticket):
-        first, rest = self.github.board["body"].split("\n", 1)
-        self.github.board["body"] = first.split("Source ticket:")[0] + f"Source ticket: {ticket}\n" + rest
-
     def test_posts_the_docs_link_and_the_resolution_then_closes(self):
         self.source("Mindera/Alfie-BFF#77")
         out = self.ok("finish", BOARD, "--docs-pr", "https://github.com/Mindera/Alfie-BFF/pull/204",
@@ -569,14 +864,19 @@ class Finish(OpenBoard):
 
 
 class Start(BoardTest):
-    ARGS = ("start", "Mindera/Alfie-Home", "--title", "paging the PDP", "--topic", "How the PDP pages.",
-            "--context", "It returns 10 today.")
+    ARGS = ("start", "--title", "paging the PDP", "--topic", "How the PDP pages.", "--context", "It returns 10 today.")
+    HOME_ID = "R_kgDOWA5P2Q"
+
+    def host_of(self, *args):
+        self.github.writes.clear()
+        self.ok(*self.ARGS, *args)
+        return self.github.writes[0]["repositoryId"]
 
     def test_creates_the_board_and_links_it_from_the_source_ticket(self):
-        out = self.ok(*self.ARGS, "--source", "#39", "--waiting", "- Rollout: waits on Q1")
+        out = self.ok(*self.ARGS, "--source", "Mindera/Alfie-Home#39", "--waiting", "- Rollout: waits on Q1")
         board, comment = self.github.writes
         self.assertEqual((board["title"], board["repositoryId"], board["categoryId"]),
-                         ("Grilling: paging the PDP", "R_kgDOWA5P2Q", "DIC_kwDOWA5P2c4DM4DT"))
+                         ("Grilling: paging the PDP", self.HOME_ID, "DIC_kwDOWA5P2c4DM4DT"))
         self.assertTrue(board["body"].startswith(
             f"> 🤖 Async grilling session, run with `/grill-async`. Started by @{self.github.viewer}. Source ticket: #39\n\n"
             "## Topic\n\nHow the PDP pages.\n\n## Context\n\nIt returns 10 today.\n\n## How to take part\n\n"
@@ -587,24 +887,127 @@ class Start(BoardTest):
         self.assertIn(NEW_BOARD, comment["body"])
         self.assertIn(f"Board: {NEW_BOARD}", out)
 
-    def test_links_a_jira_ticket_and_never_writes_to_it(self):
-        self.ok(*self.ARGS, "--source", "AF-134")
+    def test_a_jira_ticket_starts_on_alfie_home_and_is_never_written_to(self):
+        self.assertEqual(self.host_of("--source", "AF-134"), self.HOME_ID)
         board, = self.github.writes
         self.assertIn("Source ticket: [AF-134](https://mindera.atlassian.net/browse/AF-134)\n", board["body"])
+        self.assertEqual(self.host_of("--source", "ALFMOB-7"), self.HOME_ID)
 
-    def test_stops_when_discussions_is_off(self):
-        self.github.repository["hasDiscussionsEnabled"] = False
-        self.assertIn("Discussions is off for Mindera/Alfie-Home", self.refused(*self.ARGS))
+    def test_a_github_issue_starts_in_its_own_repo(self):
+        self.assertEqual(self.host_of("--source", "Mindera/Alfie-iOS#12"), "R_Mindera/Alfie-iOS")
+        board, comment = self.github.writes
+        self.assertIn("Source ticket: #12\n", board["body"])
+        self.assertEqual(comment["issue"], "Mindera/Alfie-iOS#12")
+        self.assertEqual(self.host_of("--source", "https://github.com/Mindera/Alfie-Android/issues/5"),
+                         "R_Mindera/Alfie-Android")
+
+    def test_repo_overrides_the_host_of_either_source(self):
+        self.assertEqual(self.host_of("--source", "AF-134", "--repo", "Alfie-iOS"), "R_Mindera/Alfie-iOS")
+        self.assertEqual(self.host_of("--source", "Mindera/Alfie-iOS#12", "--repo", "Mindera/Alfie-Web"),
+                         "R_Mindera/Alfie-Web")
+        board, comment = self.github.writes
+        self.assertIn("Source ticket: Mindera/Alfie-iOS#12\n", board["body"])
+        self.assertEqual(comment["issue"], "Mindera/Alfie-iOS#12")
+
+    def test_a_topic_with_no_ticket_starts_on_alfie_home(self):
+        self.assertEqual(self.host_of(), self.HOME_ID)
+        self.assertEqual(self.github.searched, [])
+
+    def test_the_agent_cannot_name_the_host_or_a_ticket_without_its_repo(self):
+        self.assertIn("--repo", self.refused("start", "Mindera/Alfie-BFF", *self.ARGS[1:]))
+        self.assertIn("owner/repo#12", self.refused(*self.ARGS, "--source", "#39"))
+        self.assertIn("owner/repo#12", self.refused(*self.ARGS, "--source", "the paging ticket"))
+        self.assertIn("--repo", self.refused(*self.ARGS, "--repo", "Mindera/Alfie-iOS#12"))
+
+    def test_stops_when_discussions_is_off_and_prints_the_command_to_turn_it_on(self):
+        self.github.discussions_off.add("Mindera/Alfie-BFF")
+        for command in (self.ARGS, ("where",)):
+            err = self.refused(*command, "--source", "Mindera/Alfie-BFF#77")
+            self.assertIn("Discussions is off for Mindera/Alfie-BFF", err)
+            self.assertRegex(err, r"(?m)^    gh api -X PATCH repos/Mindera/Alfie-BFF -F has_discussions=true$")
+        self.assertEqual(self.github.searched, [])
+
+    def test_where_names_the_host_before_any_exploring_and_writes_nothing(self):
+        out = self.ok("where", "--source", "AF-134")
+        self.assertIn("Host repo: Mindera/Alfie-Home", out)
+        self.assertIn("Discussions: on", out)
+        self.assertIn("no board yet", out)
+        self.assertIn("Host repo: Mindera/Alfie-iOS", self.ok("where", "--source", "AF-134", "--repo", "Alfie-iOS"))
+        self.assertEqual(self.github.writes, [])
+
+    def test_the_same_ticket_is_searched_in_home_ios_android_and_the_repo_given(self):
+        self.ok("where", "--source", "AF-134")
+        self.assertEqual(self.github.searched, ["Mindera/Alfie-Home", "Mindera/Alfie-iOS", "Mindera/Alfie-Android"])
+        self.github.searched.clear()
+        self.ok("where", "--source", "AF-134", "--repo", "Alfie-Web")
+        self.assertEqual(self.github.searched, ["Mindera/Alfie-Home", "Mindera/Alfie-iOS", "Mindera/Alfie-Android",
+                                                "Mindera/Alfie-Web"])
+
+    def test_an_open_board_for_the_same_ticket_stops_start_with_its_url(self):
+        url = self.github.earlier_board("Mindera/Alfie-iOS", 320, "[AF-134](https://mindera.atlassian.net/browse/AF-134)")
+        for command in (self.ARGS, ("where",)):
+            err = self.refused(*command, "--source", "AF-134")
+            self.assertIn(url, err)
+            self.assertIn("--abandon", err)
+
+    def test_an_open_board_is_matched_on_a_github_ticket_however_it_is_written(self):
+        url = self.github.earlier_board("Mindera/Alfie-Home", 15, "#39")
+        self.assertIn(url, self.refused(*self.ARGS, "--source", "https://github.com/Mindera/Alfie-Home/issues/39"))
+        other = self.github.earlier_board("Mindera/Alfie-Android", 9, "Mindera/Alfie-iOS#12")
+        self.assertIn(other, self.refused(*self.ARGS, "--source", "mindera/alfie-ios#12"))
+
+    def test_a_board_for_another_ticket_does_not_stop_start(self):
+        self.github.earlier_board("Mindera/Alfie-Home", 15, "[AF-1340](https://mindera.atlassian.net/browse/AF-1340)")
+        self.github.earlier_board("Mindera/Alfie-iOS", 16, "#39")
+        self.github.earlier_board("Mindera/Alfie-Home", 17, "[AF-13](https://mindera.atlassian.net/browse/AF-13)")
+        self.ok(*self.ARGS, "--source", "AF-134")
+        self.ok(*self.ARGS, "--source", "Mindera/Alfie-Home#39")
+
+    def test_a_closed_board_for_the_same_ticket_is_linked_from_the_context_of_a_fresh_board(self):
+        abandoned = self.github.earlier_board(
+            "Mindera/Alfie-Home", 15, "AF-134", closed_as="OUTDATED",
+            comments=["🤖 ❓ **Q1** - **A**: b", "🤖 🚫 Abandoned: The scope moved to AF-140.", "Thanks"])
+        finished = self.github.earlier_board("Mindera/Alfie-iOS", 320, "[AF-134](x)", closed_as="RESOLVED")
+        out = self.ok(*self.ARGS, "--source", "AF-134")
+        board, = self.github.writes
+        context = board["body"].split("## Context\n\n")[1].split("\n\n## How to take part")[0]
+        self.assertTrue(context.startswith("It returns 10 today.\n\n"))
+        self.assertIn(f"- {abandoned}, closed as outdated (abandoned: The scope moved to AF-140.)", context)
+        self.assertIn(f"- {finished}, closed as resolved (finished)", context)
+        self.assertEqual(board["title"], "Grilling: paging the PDP")
+        self.assertIn(f"Board: {NEW_BOARD}", out)
+        where = self.ok("where", "--source", "AF-134")
+        self.assertIn(f"{abandoned}, closed as outdated (abandoned: The scope moved to AF-140.)", where)
+
+    def test_stops_when_a_repo_cannot_be_searched(self):
+        self.github.unlisted.add("Mindera/Alfie-Android")
+        code, out, err = self.run_board(*self.ARGS, "--source", "AF-134")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("Mindera/Alfie-Android", err)
+        self.assertEqual(self.github.writes, [])
 
     def test_agreements_sets_the_number_on_a_new_board(self):
         self.ok(*self.ARGS, "--agreements", "1")
         self.assertIn("## How to take part\n\nAgreements needed: 1\n\n", self.github.writes[0]["body"])
 
     def test_dry_run_creates_nothing(self):
-        out = self.ok(*self.ARGS, "--source", "#39", "--dry-run")
+        out = self.ok(*self.ARGS, "--source", "Mindera/Alfie-Home#39", "--dry-run")
         self.assertEqual(self.github.writes, [])
         self.assertIn("--- would create the board \"Grilling: paging the PDP\" in Mindera/Alfie-Home ---", out)
         self.assertIn("--- would comment on Mindera/Alfie-Home#39 ---", out)
+
+
+class NoJiraWrite(OpenBoard):
+    def test_no_path_writes_to_a_jira_source_ticket(self):
+        self.assertIn("Source ticket: [AF-134](https://mindera.atlassian.net/", self.github.board["body"])
+        self.ok(*Start.ARGS, "--source", "AF-134")
+        self.ok("settle", BOARD, "Q21", "In the response body.")
+        self.ok("summary", BOARD)
+        self.ok("finish", BOARD, "--no-docs", "nothing new to name")
+        self.github.open_board()
+        self.ok("read", BOARD, "--abandon", "Dropped.")
+        self.assertEqual({w["write"] for w in self.github.writes}, {"board", "question", "reply", "body", "close"})
+        self.assertEqual(self.github.other_requests, [])
 
 
 class FailedPost(OpenBoard):

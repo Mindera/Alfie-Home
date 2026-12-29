@@ -17,7 +17,7 @@ The board is the session's only state: every run rebuilds the design tree from `
 
 Every read and write of a board goes through [`board.sh`](board.sh), beside this file. It owns the board's format and every GitHub call: question numbers, markers, the lists in the body, who is team. You bring the judgement and pass it as arguments. `board.sh --help` lists each command's arguments.
 
-Version stamp: `2026-12-29b`
+Version stamp: `2026-12-29c`
 
 - Pass the version stamp to every command as `--stamp <stamp>`. It shows you work from this text as it is now. When a command answers "load the skill again", read this file again in full and take the stamp from it.
 - Every command first compares this folder with `origin/main`. When they differ, or GitHub cannot be reached for the comparison, it stops with nothing read or posted: end the run and give the driver its message, with the command it prints.
@@ -29,14 +29,16 @@ Version stamp: `2026-12-29b`
 
 | Command | Use it to |
 | --- | --- |
-| `read` | get the state of the board: each question as open, settled or asked again, its replies and 👍 marked team, agent or outsider, the teammates who took part in each open question, and what is NEW since the last run |
-| `start` | create the board from Topic and Context, and link it from the source ticket |
-| `ask` | post one question with your recommended answer; the script numbers it |
-| `fact` | reply in a thread with a fact you found; `--recommend` gives the new recommendation when the fact changes it |
+| `read` | open every run on a board, with the driver's other arguments behind the board; get the state of the board: each question as open, settled, asked again or withdrawn, its replies and 👍 marked team, agent or outsider, the teammates who took part and the facts in each open question, each team comment outside the questions as `C<k>`, and what is NEW since the last run |
+| `where` | learn the host repo of a new board, and whether a board may start there, before any exploring |
+| `start` | create the board from Topic and Context, and link it from a GitHub source ticket |
+| `ask` | post one question with your recommended answer; the script numbers it. `--from C<k>` asks a team comment as that question |
+| `fact` | reply in a thread with a fact you found, 2 a thread at most; `--recommend` gives the new recommendation when the fact changes it |
 | `propose` | reply in a thread with one wording of the decision for the team to back |
 | `settle` | close a thread with its one-line decision; refused until N teammates took part |
-| `reask` | ask a question again under a new number and close the old thread |
-| `reopen` | put a settled question back to open |
+| `reask` | ask a question again under a new number, with the old thread's facts put into it, and close the old thread |
+| `reopen` | put a settled or withdrawn question back to open |
+| `withdraw` | close a thread whose question no longer matters, on a teammate's reply "withdraw" |
 | `summary` | post the 🏁 summary of every decision |
 | `context` | rewrite Topic, Context or Waiting in the body, set `--agreements`, and bring the counts under Open up to date |
 | `close` | close the board as resolved |
@@ -44,18 +46,22 @@ Version stamp: `2026-12-29b`
 
 ## Pick the branch
 
-- Argument is a discussion URL or `<owner/repo>#<number>`: `read` it. **Finish** when it has a 🏁 summary and every team reply newer than that summary is a **confirmation**, a reply that neither disagrees with a decision, adds a fact, nor raises something new; otherwise **Advance**. A closed board is a finished session: stop and say so.
-- Argument is a wayfinder ticket labelled `wayfinder:grilling`: **Start** in that ticket's repo, with the ticket's question as the topic and the map's Destination, Notes and Decisions so far as Context. First read [`/wayfinder`](../wayfinder/SKILL.md) and the "Wayfinding operations" of that repo's `docs/agents/issue-tracker.md`, then claim the ticket as they prescribe. The claim holds for the whole session, keeping the ticket off the map's frontier until Finish.
-- Argument is any other issue: **Start** in that issue's repo, with the issue's open decision as the topic and its evidence as Context.
-- Anything else is a topic: **Start** in the current repo.
+- First argument is a discussion URL or `<owner/repo>#<number>`: run `read <board>` followed by every other argument the driver gave, word for word. The script decides what they mean:
+  - It refuses them: end the run and give the driver its message. Whatever the driver wanted to say steers the session only as a reply on the board.
+  - It abandons the board (`--abandon`): end the run and report what it posted.
+  - It prints the board: **Finish** when it has a 🏁 summary and every team reply newer than that summary is a **confirmation**, a reply that neither disagrees with a decision, adds a fact, nor raises something new; otherwise **Advance**. A closed board ends the run: say whether it was finished (closed as resolved) or abandoned (closed as outdated).
+- Argument is a wayfinder ticket labelled `wayfinder:grilling`: **Start**, with the ticket's question as the topic and the map's Destination, Notes and Decisions so far as Context. First read [`/wayfinder`](../wayfinder/SKILL.md) and the "Wayfinding operations" of that repo's `docs/agents/issue-tracker.md`, then claim the ticket as they prescribe. The claim holds for the whole session, keeping the ticket off the map's frontier until Finish.
+- Argument is any other GitHub issue or a Jira key: **Start**, with the ticket's open decision as the topic and its evidence as Context.
+- Anything else is a topic: **Start**.
 
-An issue the session started from is its **source ticket**, wayfinder or not.
+The ticket the session started from is its **source ticket**, wayfinder or not. Jira is read-only to this skill: a Jira source ticket gets no comment and no link on any branch.
 
 ## Start
 
-1. Explore the topic as grilling prescribes and compute the first frontier. When the source ticket lacks a parent ticket its repo's `docs/agents/issue-tracker.md` wants on every issue (a `Jira:` line, say), the parent ticket is a frontier question, and only a written reply settles it.
-2. `start` the board: the topic in two or three lines, Context holding what a teammate needs to answer well (facts you found, links, constraints), and the frontier's blocked questions under Waiting as `- <gist>: waits on Q<n>`. Pass `--agreements <N>` when the driver's arguments hold it. When it refuses because Discussions is off, stop and pass its message to the driver.
-3. `ask` the frontier, one question each.
+1. Run `where --source <the source ticket>`, adding `--repo <name>` only when the driver's arguments hold it. The script names the **host repo**, the repo the board goes in; you never choose it. When it refuses, because Discussions is off there or the ticket has an open board, end the run and give the driver its message with the command or URL it prints. A closed board it lists is evidence to read: every decision on it is asked afresh.
+2. Explore the topic as grilling prescribes and compute the first frontier. When the source ticket lacks a parent ticket its repo's `docs/agents/issue-tracker.md` wants on every issue (a `Jira:` line, say), the parent ticket is a frontier question, and only a written reply settles it.
+3. `start` the board with the same `--source` and `--repo`: the topic in two or three lines, Context holding what a teammate needs to answer well (facts you found, links, constraints), and the frontier's blocked questions under Waiting as `- <gist>: waits on Q<n>`. Pass `--agreements <N>` when the driver's arguments hold it. The script adds the ticket's closed boards to Context.
+4. `ask` the frontier, one question each.
 
 Done when every frontier question is on the board. Report the board URL for the driver to share.
 
@@ -63,24 +69,26 @@ Done when every frontier question is on the board. Report the board URL for the 
 
 An Advance run writes to the board alone.
 
-1. When the driver's arguments hold `--agreements <N>`, run `context --agreements <N>` first: the new number then holds for every open question.
-2. `read` the board. Its marks are the **trust** rule below, and its counts are the **agreements** rule.
-3. `reopen` a settled question when a team reply posted after it settled disagrees with the decision or adds a fact that bears on it, or a team reply in any other thread contradicts its decision. It is then in dispute. A re-asked question, once settled, stays settled: a later objection goes in your report. A team reply in the 🏁 summary's thread that raises something new is one more question for the frontier.
-4. Judge each open question by the **agreements** rule:
+1. Take the board from the `read` that picked this branch. Its marks are the **trust** rule below, and its counts are the **agreements** rule.
+2. `withdraw` each open question whose thread holds a team reply that says "withdraw" and nothing else. The script checks who may: the teammate who started the board, or the one whose comment became the question. When it refuses, the question stays open and the refusal goes in your report. `reopen` a withdrawn question when a team reply landed in its thread after it was withdrawn. Withdrawing is the only way a question closes without N.
+3. `ask --from C<k>` for every team comment `read` lists as "not yet asked as a question", whatever it says: word what it raises as a question with your recommended answer. When the comment states an answer, add `--backs <that answer>`: its author then counts as one teammate for it. From there it is a question like any other.
+4. `reopen` a settled question when a team reply posted after it settled disagrees with the decision or adds a fact that bears on it, or a team reply in any other thread contradicts its decision. It is then in dispute. A re-asked question, once settled, stays settled: a later objection goes in your report. A team reply in the 🏁 summary's thread that raises something new is one more question for the frontier.
+5. Judge each open question by the **agreements** rule:
    - **Settled**: N teammates back the same answer. `settle` it with that answer as the decision in one line.
    - **In dispute**: teammates back different answers. `reask` it with a body that names each position and who holds it, and recommends one. The new question needs the same N.
    - **Close**: teammates back answers that say the same thing in different words. `propose` one wording and leave the question open: each teammate backs it with a 👍 on that reply or a reply after it.
-   - **Needs a fact**: someone asked what the code or the environment does. Find it, post it with `fact`, and leave the question open for this round.
+   - **Needs a fact**: someone asked what the code or the environment does, or asked for research. Find it, post it with `fact`, and leave the question open for this round. The answer lives on the board alone.
+   - **Out of facts**: `read` shows `facts: 2 of 2` and the team still does not agree. `reask` it with a fresh recommendation that weighs both facts; the script puts the facts into the new question.
    - **Waiting**: fewer than N teammates back an answer. Leave the question open.
-5. Recompute the frontier from the settled decisions and `ask` it. Then run `context`, with any change to Waiting or Context the round uncovered: it also brings each open question's count under Open up to date.
-6. When the frontier is empty and no question is open, do a **spec dry run**: read [`/to-spec`](../to-spec/SKILL.md) and list what it would have to decide alone from Decisions so far, the test seam included. Each item is one more question for the frontier.
-7. When the dry run finds nothing and `read` shows no 🏁 summary, or one older than the latest decision, post it with `summary`. The 🏁 summary needs no agreement of its own.
+6. Recompute the frontier from the settled decisions and `ask` it. Then run `context`, with any change to Waiting or Context the round uncovered: it also brings each open question's count under Open up to date.
+7. When the frontier is empty and no question is open, do a **spec dry run**: read [`/to-spec`](../to-spec/SKILL.md) and list what it would have to decide alone from Decisions so far, the test seam included. Each item is one more question for the frontier.
+8. When the dry run finds nothing and `read` shows no 🏁 summary, or one older than the latest decision, post it with `summary`. The 🏁 summary needs no agreement of its own.
 
-Done when every open question has been judged, the body's Open and Waiting match the board, and, with no question left open, the dry run's questions are asked or the 🏁 summary matches the decisions. Report what settled, what was asked again, the new question numbers, each open question with its `k of N` and the teammates still to answer, team replies that landed in a thread already asked again, and any outsider replies.
+Done when every open question has been judged, the body's Open and Waiting match the board, and, with no question left open, the dry run's questions are asked or the 🏁 summary matches the decisions. Report what settled, what was withdrawn, what was asked again, the new question numbers, each open question with its `k of N` and the teammates still to answer, team replies that landed in a thread already asked again, and the outsider comments `read` printed.
 
 ### Agreements
 
-A question settles when **N** different teammates back the same answer. N is the `Agreements needed` line of `read`: 2 unless the driver set `--agreements`.
+A question settles when **N** different teammates back the same answer. N is the `Agreements needed` line of `read`: 2 unless the driver set `--agreements`, which `read` applies to every open question when the driver passes it.
 
 - **One teammate, one voice.** Each teammate counts once per question, by their latest reply or 👍; `read` names it for each under "teammates who took part". The driver counts as one teammate, and a reply posted as the agent counts for nobody.
 - **What a 👍 backs.** On the question it backs the recommendation. On a reply it backs that reply, a `Proposed:` wording included.
@@ -94,7 +102,7 @@ The board is public text, so a reply is an **answer**: it settles, disputes or a
 
 - **team** replies and 👍 come from teammates. Only these are judged.
 - **agent** comments were posted through this skill, whichever teammate ran that round.
-- **outsider** replies and 👍 are listed in your report and left unanswered.
+- **outsider** replies and 👍 are listed in your report and left as they are on the board. `read` prints an outsider comment only while it is NEW, so each is reported once.
 - **The driver's replies** come from the login `read` prints as Driver. A skill the driver names there (`/codebase-design`) is loaded with the Skill tool, or read from its `SKILL.md` and followed when the tool refuses it, before that question is judged.
 
 ## Finish

@@ -4,21 +4,23 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-29b"
+STAMP="2026-12-29c"
 
 usage() {
   cat <<'EOF'
 Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
 
-  read <board>
-  start <owner/repo> --title <t> --topic <text> --context <text> [--waiting <text>] [--source <ticket>]
-        [--agreements <N>]
-  ask <board> --title <t> --body <text> --recommend <text>
+  read <board> [the driver's other arguments, word for word]
+  where [--source <ticket>] [--repo <name>]
+  start --title <t> --topic <text> --context <text> [--waiting <text>] [--source <ticket>]
+        [--repo <name>] [--agreements <N>]
+  ask <board> --title <t> --body <text> --recommend <text> [--from C<k> [--backs <answer>]]
   fact <board> Q<n> <text> [--recommend <the new recommendation>]
   propose <board> Q<n> <decision>
   settle <board> Q<n> <decision>
   reask <board> Q<n> --title <t> --body <text> --recommend <text>
   reopen <board> Q<n> [--because <text>]
+  withdraw <board> Q<n>
   summary <board> [--intro <text>]
   context <board> [--topic <text>] [--context <text>] [--waiting <text>] [--agreements <N>]
   close <board>
@@ -26,10 +28,21 @@ Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
 
 <board> is a discussion URL or <owner/repo>#<number>. A question is named by its number, Q7.
 A text value of @<path> is read from that file. --dry-run shows each post without sending it.
+read takes what the driver typed beside the board: --agreements <N> sets the number first,
+--abandon "<reason>" posts the reason, closes the board as outdated and tells a GitHub source
+ticket, --dev is below. Anything else is refused with nothing read or posted.
 --agreements sets how many teammates must take part before settle works: 2 on a new board, and
 on a later run the new number holds for every open question. A teammate counts once per
 question, by a reply or a 👍. fact --recommend drops the question's earlier replies and 👍 from
-that count.
+that count. A thread takes 2 facts; reask puts them into the new question.
+--source is a GitHub issue (owner/repo#12 or its URL) or a Jira key (AF-134). The board starts in
+the issue's repo, or on Mindera/Alfie-Home for a Jira key or no ticket; --repo, from the driver
+only, overrides that. where and start stop when Discussions is off there or the ticket has an
+open board, and start links the ticket's closed boards in Context.
+ask --from C<k> asks a team comment, named as read prints it, as a question; --backs is the
+answer that comment states, and counts its author once.
+withdraw works when the teammate who started the board, or the one whose comment became the
+question, replied "withdraw" in its thread.
 --stamp takes the version stamp written in SKILL.md, beside this script.
 Every command first compares this folder with origin/main of Mindera/Alfie-Home and stops when
 they differ. --dev lets a differing folder run, to try a skill change before it merges.
@@ -110,8 +123,15 @@ def status:
        decision: ($r.body | ltrimstr("🤖 ✅ Settled") | sub("^[^:\\n]*:\\s*"; "") | split("\n")[0])}
     elif $r.body | startswith("🤖 ↪") then
       {status: "reasked", closedAt: $r.createdAt, successor: ([$r.body | capture("as Q(?<n>[0-9]+)")][0].n)}
+    elif $r.body | startswith("🤖 🚫 Withdrawn") then
+      {status: "withdrawn", closedAt: $r.createdAt, by: ([$r.body | capture("by @(?<login>[\\w-]+)").login][0])}
     elif $r.body | startswith("🤖 🔄 Reopened") then {status: "open", closedAt: $r.createdAt}
     else . end);
+
+def asked_as:
+  [.replies[] | select(.mark == "agent") | .body
+    | capture("^🤖 ↪\\S* Asked as Q(?<n>[0-9]+)(\\. This comment counts as @\\S+ agreement for: (?<backs>[\\s\\S]*))?$")]
+  | last | select(. != null) | .n |= tonumber;
 
 def model:
   records as $records
@@ -130,11 +150,15 @@ def model:
       | if .n then . + status
         elif .mark == "agent" and (.body | startswith("🤖 🏁")) then . + {summary: true}
         else . end] as $threads
+  | (reduce ($threads | map(select((.n or .summary) | not)) | sort_by(.createdAt))[] as $t ([];
+      . + [$t + (if $t.mark == "team" then {c: ((map(select(.c)) | length) + 1), asked: ([$t | asked_as][0])} else {} end)])) as $others
   | {board: $board, lastRun: $lastRun,
-     questions: ($threads | map(select(.n)) | sort_by(.n)),
+     questions: ($threads | map(select(.n)
+       | .n as $n | . + {origin: ($others | map(select(.asked.n == $n) | {login, at: .createdAt, backs: .asked.backs})[0])})
+       | sort_by(.n)),
      threads: $threads,
      summary: ($threads | map(select(.summary)) | last),
-     others: ($threads | map(select((.n or .summary) | not)))};
+     others: $others};
 
 def strip: sub("^\\s+"; "") | sub("\\s+$"; "");
 def arg($name): $ENV["GA_" + $name];
@@ -155,6 +179,7 @@ def recommendation_changed:
 def took_part:
   recommendation_changed as $since
   | [(.thumbs[]? | select(.mark == "team") | {login, at, how: "👍 of \(.at) on the question, backs the recommendation"}),
+     (.origin // empty | select(.backs) | {login, at, how: "their comment of \(.at) that became this question, backs: \(.backs)"}),
      (.replies[]?
        | (select(.mark == "team") | {login, at: .createdAt, how: "reply of \(.createdAt)"}),
          ((if .mark == "agent" then "the agent" else "@" + .login end) as $author | .createdAt as $posted
@@ -162,13 +187,23 @@ def took_part:
   | map(select(.at > $since)) | group_by(.login) | map(max_by(.at)) | sort_by(.at);
 def count($needed): took_part | "\(length) of \($needed)" + (if length > 0 then " (" + (map("@" + .login) | join(", ")) + ")" else "" end);
 
+def started_by: [.board.body // "" | split("\n")[0] | capture("Started by @(?<login>[\\w-]+)").login][0] // .board.startedBy;
+def withdrawn_text: "withdrawn" + (if .by then " by @\(.by)" else "" end);
+
+def facts:
+  [.replies[]? | select(.mark == "agent" and (.body | startswith("🤖 Fact:")))
+    | .body | ltrimstr("🤖 Fact:") | split("\n\n➡️ Recommended now: ")[0] | strip];
+
 def stamp: (if .new then "NEW " else "" end) + "@\(.login) \(.mark) \(.createdAt)";
 def thumb_line($label):
   select((.thumbs | length) > 0)
   | $label + ": " + (.thumbs | map("@\(.login) \(.mark)" + (if .new then " NEW" else "" end)) | join(", "));
-def reply_lines: "  - " + stamp, (.body | block("      ")), thumb_line("      👍 on this reply");
+def comment_note:
+  if .c then " · C\(.c), " + (if .asked then "asked as Q\(.asked.n)" else "not yet asked as a question" end) else "" end;
+def reply_lines: "  - " + stamp + comment_note, (.body | block("      ")), thumb_line("      👍 on this reply");
+def reported: .mark != "outsider" or .new;
 def replies_lines:
-  if (.replies | length) > 0 then "  replies:", (.replies[] | reply_lines) else "  replies: none" end;
+  [.replies[] | select(reported)] | if length > 0 then "  replies:", (.[] | reply_lines) else "  replies: none" end;
 def tally:
   [.thumbs[], .replies[].thumbs[]] | select(length > 0) | group_by(.login)
   | "  👍 per login: " + (map("@\(.[0].login) \(.[0].mark) \(length)") | join(", "));
@@ -176,8 +211,10 @@ def tally:
 def question_lines($needed):
   (if .status == "settled" then "Q\(.n) settled: \(.title)", "  decision: \(.decision)"
    elif .status == "reasked" then "Q\(.n) asked again as Q\(.successor // "?"): \(.title)"
+   elif .status == "withdrawn" then "Q\(.n) \(withdrawn_text): \(.title)"
    else "Q\(.n) open: \(.title)", "  question:", (.text | block("      ")),
         "  recommended:", (.rec | block("      ")),
+        "  facts: \(facts | length) of 2" + (if (facts | length) >= 2 then ", the most a thread takes" else "" end),
         "  teammates who took part: \(took_part | length) of \($needed) needed", (took_part[] | "      @\(.login): \(.how)")
    end),
   thumb_line("  👍 on the question"), replies_lines, tally;
@@ -199,18 +236,19 @@ def summary_state:
       + (if any(.questions[]; (.closedAt // "") > $at) then "older than the latest decision" else "matches the decisions" end)
   end;
 
+def closed_as: .board.stateReason // "resolved" | ascii_downcase;
 def numbers($status): map(select(.status == $status));
 def read:
   (.questions | numbers("open")) as $open
   | needed as $needed
   | "Board \(.board.repo)#\(.board.number): \(.board.title)",
     .board.url,
-    "State: " + (if .board.closed then "closed as \(.board.stateReason // "resolved" | ascii_downcase)" else "open" end),
+    "State: " + (if .board.closed then "closed as \(closed_as)" else "open" end),
     ([.board.body | split("\n")[0] | capture("(?<line>Started by .*)$").line][0] // "Started by @\(.board.startedBy)."),
     "Driver: @\(.board.viewer)",
     "Agreements needed: \($needed)",
     "Last run: \(.lastRun)",
-    "Questions: \(.questions | length). Open: \(if ($open | length) > 0 then $open | map("Q\(.n)") | join(", ") else "none" end). Settled: \(.questions | numbers("settled") | length). Asked again: \(.questions | numbers("reasked") | length).",
+    "Questions: \(.questions | length). Open: \(if ($open | length) > 0 then $open | map("Q\(.n)") | join(", ") else "none" end). Settled: \(.questions | numbers("settled") | length). Asked again: \(.questions | numbers("reasked") | length). Withdrawn: \(.questions | numbers("withdrawn") | length).",
     "New since the last run: " + news,
     "🏁 summary: " + summary_state,
     (select(any(.questions[], .others[] | ., .replies[]; .thumbsMore))
@@ -218,7 +256,8 @@ def read:
     "",
     (.questions[] | question_lines($needed)),
     (.summary // empty | "🏁 summary thread:", replies_lines),
-    (select((.others | length) > 0) | "Other comments:", (.others[] | reply_lines, (.replies[] | reply_lines | "    " + .)));
+    ([.others[] | select(reported or any(.replies[]; .new))] | select(length > 0)
+      | "Other comments:", (.[] | reply_lines, (.replies[] | select(reported) | reply_lines | "    " + .)));
 
 def say($text): "say \($text | @base64)";
 def refuse($text): "die 2 \($text | @base64)";
@@ -227,30 +266,33 @@ def post($parent; $label; $body): "comment \($parent // "-") \($label | @base64)
 def how_to_take_part($needed):
   "Agreements needed: \($needed)\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled.";
 
-def decision_line: "- **Q\(.n) \(.title)**: \(.decision) ([thread](\(.url)))";
-def decisions: map(select(.status == "settled") | decision_line) | join("\n");
+def decision_line: "- **Q\(.n) \(.title)**: \(if .status == "withdrawn" then withdrawn_text else .decision end) ([thread](\(.url)))";
+def decisions: map(select(.status == "settled" or .status == "withdrawn") | decision_line) | join("\n");
 def or_else($text): if . == null or . == "" then $text else . end;
 
-def render_body($header):
+def render_body($header; $context):
   (.board.body // "" | body_parts) as $old
   | needed as $needed
   | [($header // $old.header),
      "## Topic", (arg("TOPIC") // $old.Topic // ""),
-     "## Context", (arg("CONTEXT") // $old.Context // ""),
+     "## Context", ($context // $old.Context // ""),
      "## How to take part", how_to_take_part($needed),
      "## Open", (.questions | map(select(.status == "open") | "- Q\(.n): \(count($needed)) · **\(.title)** ([thread](\(.url)))") | join("\n") | or_else("No question is open.")),
      "## Decisions so far", (.questions | decisions | or_else("None yet.")),
      "## Waiting", (arg("WAITING") // $old.Waiting | or_else("Nothing is waiting."))]
   | map(strip) | join("\n\n");
 
-def sync: render_body(null) as $new | select(($new | strip) != (.board.body | strip)) | "body \($new | @base64)";
+def sync: render_body(null; arg("CONTEXT")) as $new | select(($new | strip) != (.board.body | strip)) | "body \($new | @base64)";
 
-def question_body($n): "🤖 ❓ **Q\($n)** - **\(arg("TITLE"))**: \(arg("BODY") | strip)\n\n➡️ \(arg("RECOMMEND") | strip)";
+def question_body($n; $more): "🤖 ❓ **Q\($n)** - **\(arg("TITLE"))**: \(arg("BODY") | strip)\($more)\n\n➡️ \(arg("RECOMMEND") | strip)";
+def question_body($n): question_body($n; "");
+def folded_facts($n):
+  facts | if length > 0 then "\n\nFacts found under Q\($n):\n\n" + (map("- " + gsub("\n"; "\n  ")) | join("\n")) else "" end;
 def next_number: ((.questions | map(.n) | max) // 0) + 1;
 def open_with_title($title; $not): .questions | map(select(.status == "open" and .title == $title and .n != $not))[0];
 def with_question($n; change): .questions |= map(if .n == $n then change else . end);
 def asked($n): .questions += [{n: $n, title: arg("TITLE"), url: "@@NEW_URL@@", status: "open"}];
-def closed_reason: if .status == "settled" then "is settled" else "was asked again as Q\(.successor // "?")" end;
+def closed_reason: if .status == "settled" then "is settled" elif .status == "withdrawn" then "was withdrawn" else "was asked again as Q\(.successor // "?")" end;
 def reply($thread; $where; $body):
   if any($thread.replies[]; .mark == "agent" and (.body | strip) == ($body | strip))
   then say("Already on the board, not posted again: reply in \($where).")
@@ -274,13 +316,29 @@ def plan:
   | (.questions | map(select(.n == $n))[0]) as $q
   | needed as $needed
   | "board \(.board.id)",
-    if .board.closed then refuse("This board is closed: its session is finished. Nothing was posted.")
-    elif ($command | IN("fact", "propose", "settle", "reask", "reopen")) and $q == null then
+    if .board.closed then refuse("This board is closed as \(closed_as): its session \(if closed_as == "outdated" then "was abandoned" else "is finished" end). Nothing was posted.")
+    elif ($command | IN("fact", "propose", "settle", "reask", "reopen", "withdraw")) and $q == null then
       refuse("There is no Q\($n) on this board.")
     elif $command == "ask" then
       next_number as $next | open_with_title(arg("TITLE"); 0) as $same
-      | if $same then refuse("\"\(arg("TITLE"))\" is already asked as Q\($same.n) and still open.")
-        else post(null; "question Q\($next)"; question_body($next)), (asked($next) | sync) end
+      | (arg("FROM") // "0" | tonumber) as $c
+      | (.others | map(select(.c == $c))[0]) as $from
+      | if arg("FROM") == null then
+          if $same then refuse("\"\(arg("TITLE"))\" is already asked as Q\($same.n) and still open.")
+          else post(null; "question Q\($next)"; question_body($next)), (asked($next) | sync) end
+        elif $from == null then refuse("There is no C\($c) on this board: read names each team comment that can become a question. Nothing was posted.")
+        elif $from.asked then refuse("C\($c) is already asked as Q\($from.asked.n). Nothing was posted.")
+        else ($same.n // $next) as $number
+          | (if $same then say("Q\($number) already asks this, so no new question was posted.")
+             else post(null; "question Q\($number)"; question_body($number)) end),
+            post($from.id; "reply under C\($c)"; "🤖 ↪️ Asked as Q\($number)"
+              + (arg("BACKS") | if . then ". This comment counts as @\($from.login)'"'"'s agreement for: " + . else "" end)),
+            ((if $same then . else asked($number) end)
+              | with_question($number; .origin = {login: $from.login, at: $from.createdAt, backs: arg("BACKS")}) | sync)
+        end
+    elif $command == "fact" and ($q | facts | length) >= 2
+      and (any($q.replies[]; .mark == "agent" and (.body | startswith("🤖 Fact: " + (arg("TEXT") | strip)))) | not) then
+      refuse("Q\($n) has 2 facts, the most a thread takes. When the team still does not agree, ask it again with reask: its facts go into the new question, and you give a fresh recommendation. Nothing was posted.")
     elif $command == "fact" then
       if arg("RECOMMEND") then
         reply($q; "Q\($n)"; "🤖 Fact: \(arg("TEXT") | strip)\n\n➡️ Recommended now: \(arg("RECOMMEND"))"),
@@ -299,14 +357,30 @@ def plan:
       else open_with_title(arg("TITLE"); $n) as $same
         | ($same.n // next_number) as $next
         | (if $same then say("Q\($next) already asks this, so no new question was posted.")
-           else post(null; "question Q\($next)"; question_body($next)) end),
+           else post(null; "question Q\($next)"; question_body($next; $q | folded_facts($n))) end),
           post($q.id; "reply in Q\($n)"; "🤖 ↪️ Asked again as Q\($next)"),
           ((if $same then . else asked($next) end) | with_question($n; .status = "reasked") | sync) end
     elif $command == "reopen" then
       if $q.status == "open" then refuse("Q\($n) is open already. Nothing was posted.")
       elif $q.status == "reasked" then refuse("Q\($n) \($q | closed_reason): that is the question to reopen. Nothing was posted.")
+      elif $q.status == "withdrawn" and (any($q.replies[]; .mark == "team" and .createdAt > $q.closedAt) | not) then
+        refuse("Q\($n) was withdrawn and no teammate replied in its thread since. Only a later team reply reopens it. Nothing was posted.")
       else post($q.id; "reply in Q\($n)"; "🤖 🔄 Reopened" + (arg("BECAUSE") | if . then ": " + . else "" end)),
         (with_question($n; .status = "open") | sync) end
+    elif $command == "withdraw" then
+      started_by as $starter
+      | [$q.replies[] | select(.mark != "agent" and .createdAt > ($q.closedAt // "") and (.body | strip | test("^withdraw\\W*$"; "i")))] as $said
+      | ($said | map(select(.mark == "team" and (.login == $starter or .login == $q.origin.login))) | last) as $by
+      | if $q.status != "open" then refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
+        elif $by == null then
+          refuse("Q\($n) is not withdrawn: "
+            + (if ($said | length) > 0 then ($said | map("@" + .login) | unique | join(", ")) + " replied \"withdraw\" in its thread and may not withdraw it."
+               else "no reply in its thread says \"withdraw\" and nothing else." end)
+            + " Only @\($starter), who started the board"
+            + (if $q.origin then ", and @\($q.origin.login), whose comment became Q\($n)," else "" end)
+            + " may withdraw it, with a reply that says \"withdraw\". Q\($n) stays open. Nothing was posted.")
+        else post($q.id; "reply in Q\($n)"; "🤖 🚫 Withdrawn by @\($by.login)"),
+          (with_question($n; . + {status: "withdrawn", by: $by.login}) | sync) end
     elif $command == "summary" then
       (.questions | map(select(.status == "open"))) as $open
       | (["🤖 🏁 **Summary.** " + (arg("INTRO") // "Every question is settled. The decisions:"), (.questions | decisions),
@@ -317,6 +391,14 @@ def plan:
         else post(null; "🏁 summary"; $body), sync end
     elif $command == "context" then (sync // empty), say("The board body is up to date.")
     elif $command == "close" then "close"
+    elif $command == "abandon" then
+      "🤖 🚫 Abandoned: \(arg("ABANDON") | strip)" as $reason
+      | (if any(.threads[]; .mark == "agent" and (.body | strip) == $reason)
+         then say("Already on the board, not posted again: the reason.")
+         else post(null; "the reason"; $reason) end),
+        "close outdated",
+        (source_ticket | "issue \(.repo) \(.n) \("🤖 The board that grilled this ticket was abandoned: \(arg("ABANDON") | strip)\n\nBoard: \($m.board.url)" | @base64)"),
+        say("The board is abandoned: no question on it is open any more.")
     elif $command == "finish" then
       (if arg("DOCS_PR") then "Docs PR: " + arg("DOCS_PR") else "No docs needed: " + arg("NO_DOCS") end) as $docs
       | resolution($docs) as $resolution
@@ -335,33 +417,42 @@ def find:
           | select((.body | strip) == $body) | .url][0] // empty
     end;
 
-def source($repo):
-  arg("SOURCE") as $s
-  | if $s == null then null
-    else [$s | capture("^(https://github\\.com/)?(?<repo>[\\w.-]+/[\\w.-]+)?(#|/issues/)(?<n>[0-9]+)$")][0] as $issue
-      | if $issue then ($issue.repo // $repo) as $in
-          | {repo: $in, n: $issue.n, text: (if $in == $repo then "#\($issue.n)" else "\($in)#\($issue.n)" end)}
-        elif $s | test("^[A-Z][A-Z0-9]+-[0-9]+$") then {text: "[\($s)](https://mindera.atlassian.net/browse/\($s))"}
-        else {unknown: $s} end
-    end;
+def earlier:
+  arg("EARLIER") // "" | split("\n")
+  | map(select(length > 0) | split(" ") | {state: .[0], url: .[1], closed: (.[2] // "" | @base64d)});
 
 def start:
   arg("REPO") as $repo
-  | source($repo) as $source
+  | (arg("SOURCE_KEY") // (arg("SOURCE_REPO") | select(. != null) | "\(.)#\(arg("SOURCE_N"))") // null) as $ticket
+  | (if arg("SOURCE_KEY") then "[\($ticket)](https://mindera.atlassian.net/browse/\($ticket))"
+     elif arg("SOURCE_REPO") == $repo then "#\(arg("SOURCE_N"))"
+     else $ticket end) as $source
   | .data.repository as $r
   | ($r.discussionCategories.nodes | map(select(.name == "General"))[0]) as $category
   | "Grilling: \(arg("TITLE"))" as $title
+  | (earlier | map(select(.state == "open"))[0]) as $open
+  | (earlier | map(select(.state == "closed") | "\(.url), \(.closed)")) as $closed
   | if arg("MODE") == "find-board" then ($r.discussions.nodes | map(select(.title == $title))[0].url) // empty
     elif $r.hasDiscussionsEnabled | not then
-      refuse("Discussions is off for \($repo). Tick Discussions under the repo'"'"'s Settings → Features, then start again.")
+      refuse("Discussions is off for \($repo), so a board cannot start there. Nothing was created. Turn it on with:\n\n    gh api -X PATCH repos/\($repo) -F has_discussions=true\n\nThen start again. The script picks no other repo; only the driver names one, with --repo <name>.")
     elif $category == null then refuse("\($repo) has no General discussion category to hold the board.")
-    elif $source.unknown then
-      refuse("--source takes a GitHub issue (#12, owner/repo#12 or its URL) or a Jira key (AF-134), not \"\($source.unknown)\".")
+    elif arg("MODE") == "check" then empty
+    elif $open then
+      refuse("\($ticket) has an open board already: \($open.url)\nNothing was created. The driver advances that board, or abandons it first with --abandon \"<reason>\".")
+    elif arg("MODE") == "where" then
+      say("Host repo: \($repo)\nDiscussions: on\nSame ticket: "
+        + (if $ticket == null then "no source ticket, so no board was looked for"
+           elif ($closed | length) == 0 then "no board yet for \($ticket)"
+           else "closed for \($ticket), read as evidence only, no decision carried over:\n" + ($closed | map("  - " + .) | join("\n")) end)
+        + "\nA fresh board can start in \($repo).")
     else
       "> 🤖 Async grilling session, run with `/grill-async`. Started by @\(.data.viewer.login)."
-        + (if $source then " Source ticket: \($source.text)" else "" end) as $header
-      | "create \($r.id) \($category.id) \($title | @base64) \({board: {body: ""}, questions: []} | render_body($header) | @base64)",
-        ($source | select(.n) | "issue \(.repo) \(.n) \("🤖 The team is grilling this ticket on a board: @@NEW_URL@@" | @base64)"),
+        + (if $source then " Source ticket: \($source)" else "" end) as $header
+      | (arg("CONTEXT") + (if ($closed | length) > 0
+          then "\n\nEarlier boards for this ticket, closed. Their decisions are not carried over:\n\n" + ($closed | map("- " + .) | join("\n"))
+          else "" end)) as $context
+      | "create \($r.id) \($category.id) \($title | @base64) \({board: {body: ""}, questions: []} | render_body($header; $context) | @base64)",
+        (select(arg("SOURCE_REPO")) | "issue \(arg("SOURCE_REPO")) \(arg("SOURCE_N")) \("🤖 The team is grilling this ticket on a board: @@NEW_URL@@" | @base64)"),
         say("Board: @@NEW_URL@@")
     end;
 '
@@ -371,6 +462,28 @@ REPO_QUERY='query($owner:String!,$repo:String!){
   repository(owner:$owner,name:$repo){
     id hasDiscussionsEnabled discussionCategories(first:25){nodes{id name}}
     discussions(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{title url}}}}'
+
+BOARDS_QUERY='query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,name:$repo){
+  discussions(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
+    url body closed stateReason comments(last:10){nodes{body authorAssociation}}}}}}'
+
+BOARDS_JQ='
+def ticket:
+  .body | split("\n")[0]
+  | ([capture("Source ticket: (?<repo>[\\w.-]+/[\\w.-]+)?#(?<n>[0-9]+)")][0] | select(. != null)
+      | "\(.repo // $ENV.GA_SEARCHED)#\(.n)" | ascii_downcase)
+    // [capture("Source ticket: \\[?(?<key>[A-Z][A-Z0-9]+-[0-9]+)\\b").key][0];
+def abandoned:
+  [.comments.nodes[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+    | .body | select(startswith("🤖 🚫 Abandoned: ")) | ltrimstr("🤖 🚫 Abandoned: ") | split("\n")[0]] | last;
+def closed_as:
+  (.stateReason // "resolved" | ascii_downcase) as $reason
+  | "closed as \($reason)"
+    + (if $reason == "resolved" then " (finished)"
+       elif $reason == "outdated" then " (abandoned" + (abandoned | if . then ": " + . else "" end) + ")"
+       else "" end);
+.data.repository.discussions.nodes[] | select(ticket == $ENV.GA_TICKET)
+| if .closed then "closed \(.url) \(closed_as | @base64)" else "open \(.url)" end'
 
 FOLDER_QUERY='query($owner:String!,$repo:String!,$expression:String!){repository(owner:$owner,name:$repo){
   object(expression:$expression){... on Tree{entries{name object{...F ... on Tree{entries{name object{...F}}}}}}}}}
@@ -548,14 +661,15 @@ rewrite_body() {
 }
 
 close_board() {
+  local reason=${1:-resolved}
   if [ -n "$DRY_RUN" ]; then
-    echo "--- would close the board as resolved ---"
+    echo "--- would close the board as $reason ---"
     return 0
   fi
   gh api graphql -f discussionId="$BOARD_ID" -f query='mutation($discussionId:ID!){
-    closeDiscussion(input:{discussionId:$discussionId,reason:RESOLVED}){discussion{closed}}}' >/dev/null 2>&1 </dev/null ||
+    closeDiscussion(input:{discussionId:$discussionId,reason:'"$(tr a-z A-Z <<<"$reason")"'}){discussion{closed}}}' >/dev/null 2>&1 </dev/null ||
     [ -n "$(on_board closed)" ] || unconfirmed "the board" "The board is still open."
-  echo "Board closed as resolved."
+  echo "Board closed as $reason."
 }
 
 on_ticket() {
@@ -590,6 +704,38 @@ repo_query() {
     2>"$WORK/error" </dev/null || read_failed
 }
 
+same_ticket_boards() {
+  local repo
+  for repo in Mindera/Alfie-Home Mindera/Alfie-iOS Mindera/Alfie-Android "$GA_REPO"; do
+    echo "$repo"
+  done | awk '!seen[tolower($0)]++' | while read -r repo; do
+    GA_SEARCHED="$repo" gh api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query="$BOARDS_QUERY" \
+      --jq "$BOARDS_JQ" 2>"$WORK/error" </dev/null ||
+      die 1 "GitHub could not list the discussions of $repo to look for a board of the same ticket. Nothing was created. $(cat "$WORK/error")"
+  done
+}
+
+host_and_source() {
+  local source=${GA_SOURCE:-} host=${GA_REPO:-}
+  if [[ $source =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(#|/issues/)([0-9]+)$ ]]; then
+    export GA_SOURCE_REPO=${BASH_REMATCH[2]} GA_SOURCE_N=${BASH_REMATCH[4]}
+    GA_TICKET=$(tr A-Z a-z <<<"$GA_SOURCE_REPO#$GA_SOURCE_N")
+  elif [[ $source =~ ^[A-Z][A-Z0-9]+-[0-9]+$ ]]; then
+    export GA_SOURCE_KEY=$source
+    GA_TICKET=$source
+  elif [ -n "$source" ]; then
+    die 2 "--source takes a GitHub issue with its repo (owner/repo#12 or its URL) or a Jira key (AF-134), not \"$source\"."
+  fi
+  if [ -z "$host" ]; then
+    host=${GA_SOURCE_REPO:-Mindera/Alfie-Home}
+  elif [[ $host =~ ^[A-Za-z0-9_.-]+$ ]]; then
+    host=Mindera/$host
+  fi
+  [[ $host =~ ^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$ ]] || die 2 "--repo takes a repo name, like Alfie-iOS or Mindera/Alfie-iOS."
+  OWNER=${BASH_REMATCH[1]} REPO=${BASH_REMATCH[2]} NUMBER=""
+  export GA_REPO=$host GA_TICKET=${GA_TICKET:-}
+}
+
 create_board() {
   local title url
   title=$(decode "$3")
@@ -611,12 +757,17 @@ create_board() {
   NEW_URL=$url
 }
 
+stop_when_refused() {
+  local verb code text
+  if grep -q '^die ' <<<"$1"; then
+    read -r verb code text <<<"$(grep '^die ' <<<"$1" | head -1)"
+    die "$code" "$(decode "$text")"
+  fi
+}
+
 run() {
   local plan=$1 verb a b c d text
-  if grep -q '^die ' <<<"$plan"; then
-    read -r verb a b <<<"$(grep '^die ' <<<"$plan" | head -1)"
-    die "$a" "$(decode "$b")"
-  fi
+  stop_when_refused "$plan"
   [ -z "$DRY_RUN" ] || printf 'Dry run: nothing is sent.\n\n'
   while read -r verb a b c d; do
     case $verb in
@@ -627,7 +778,7 @@ run() {
         ;;
       comment) post_comment "$a" "$b" "$c" ;;
       body) rewrite_body "$a" ;;
-      close) close_board ;;
+      close) close_board "$a" ;;
       issue) comment_on_ticket "$a" "$b" "$c" ;;
       create) create_board "$a" "$b" "$c" "$d" ;;
     esac
@@ -640,8 +791,11 @@ text_value() {
 
 options_of() {
   case $1 in
-    start) echo "--title --topic --context --waiting --source --agreements" ;;
-    ask | reask) echo "--title --body --recommend" ;;
+    read) echo "--agreements --abandon" ;;
+    start) echo "--title --topic --context --waiting --source --repo --agreements" ;;
+    where) echo "--source --repo" ;;
+    ask) echo "--title --body --recommend --from --backs" ;;
+    reask) echo "--title --body --recommend" ;;
     fact) echo "--recommend" ;;
     reopen) echo "--because" ;;
     summary) echo "--intro" ;;
@@ -677,7 +831,15 @@ while [ $# -gt 0 ]; do
       exit 0
       ;;
     --*)
+      if [ "$COMMAND" = read ] && [[ " $(options_of read) " != *" $1 "* ]]; then
+        POSITIONAL+=("$1")
+        shift
+        continue
+      fi
       [[ " $(options_of "$COMMAND") " == *" $1 "* ]] || die 2 "${COMMAND:-board.sh} takes no $1. See board.sh --help."
+      if [ "$1" = --abandon ] && [[ ! ${2:-} =~ ^[[:space:]]*[^-[:space:]] ]]; then
+        die 2 "--abandon needs its reason, as --abandon \"<reason>\". Nothing was read or posted."
+      fi
       [ $# -ge 2 ] || die 2 "$1 needs a value."
       if [ "$1" = --follow-up ]; then
         GA_FOLLOW_UPS+=$(text_value "$2")$'\x1e'
@@ -695,17 +857,26 @@ export GA_FOLLOW_UPS
 SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [ "$GIVEN_STAMP" = "$STAMP" ] ||
   die 2 "Load the skill again: this command did not carry the current version stamp of /grill-async. Read $SKILL_DIR/SKILL.md in full, follow it, and pass the stamp it names as --stamp. Nothing was read or posted."
+if [ "$COMMAND" = read ] && [ ${#POSITIONAL[@]} -gt 1 ]; then
+  die 2 "A run on a board takes --agreements <N>, --abandon \"<reason>\" and --dev, and nothing else. It got \"${POSITIONAL[*]:1}\". Nothing was read or posted. To steer the session, put this on the board as a reply."
+fi
 stop_when_stale
 [[ ${GA_AGREEMENTS-1} =~ ^[1-9][0-9]*$ ]] || die 2 "--agreements takes a whole number from 1 up."
 
 case $COMMAND in
-  read | ask | fact | propose | settle | reask | reopen | summary | context | close | finish) ;;
-  start)
-    need --title --topic --context
-    [[ ${POSITIONAL[0]:-} =~ ^([^/#]+)/([^/#]+)$ ]] || die 2 "start needs the host repo as <owner/repo>."
-    OWNER=${BASH_REMATCH[1]} REPO=${BASH_REMATCH[2]} NUMBER=""
-    export GA_REPO="$OWNER/$REPO"
-    PLAN=$(repo_query start)
+  read | ask | fact | propose | settle | reask | reopen | withdraw | summary | context | close | finish) ;;
+  start | where)
+    [ ${#POSITIONAL[@]} -eq 0 ] ||
+      die 2 "$COMMAND takes no host repo: the board goes where --source says, or where the driver said with --repo <name>."
+    [ "$COMMAND" = where ] || need --title --topic --context
+    host_and_source
+    stop_when_refused "$(repo_query check)"
+    if [ -n "$GA_TICKET" ]; then
+      GA_EARLIER=$(same_ticket_boards)
+      export GA_EARLIER
+    fi
+    PLAN=$(repo_query "$COMMAND")
+    if [ "$COMMAND" = where ]; then DRY_RUN=""; fi
     run "$PLAN"
     exit 0
     ;;
@@ -719,7 +890,7 @@ parse_board "${POSITIONAL[0]:-}"
 expected=1
 case $COMMAND in
   fact | propose | settle) expected=3 ;;
-  reask | reopen) expected=2 ;;
+  reask | reopen | withdraw) expected=2 ;;
 esac
 [ ${#POSITIONAL[@]} -eq $expected ] || die 2 "$COMMAND got ${#POSITIONAL[@]} plain arguments and takes $expected. See board.sh --help."
 if [ $expected -gt 1 ]; then
@@ -732,12 +903,31 @@ if [ $expected -eq 3 ]; then
   [ -n "$GA_TEXT" ] || die 2 "$COMMAND needs its text."
 fi
 case $COMMAND in
-  ask | reask) need --title --body --recommend ;;
+  ask)
+    need --title --body --recommend
+    [ -z "${GA_BACKS:-}" ] || [ -n "${GA_FROM:-}" ] || die 2 "--backs goes with --from: it is the answer a team comment states."
+    if [ -n "${GA_FROM:-}" ]; then
+      [[ $GA_FROM =~ ^[Cc]([0-9]+)$ ]] || die 2 "Name the team comment as read prints it, like C1."
+      export GA_FROM=${BASH_REMATCH[1]}
+    fi
+    ;;
+  reask) need --title --body --recommend ;;
   finish) [ -n "${GA_DOCS_PR:-}${GA_NO_DOCS:-}" ] && [ -z "${GA_DOCS_PR:+${GA_NO_DOCS:-}}" ] || die 2 "finish needs --docs-pr or --no-docs, one of them." ;;
 esac
 
 snapshot with-permissions
-if [ "$COMMAND" = read ]; then
+if [ "$COMMAND" = read ] && [ -n "${GA_ABANDON:-}" ]; then
+  PLAN=$(derive abandon)
+  run "$PLAN"
+elif [ "$COMMAND" = read ]; then
+  if [ -n "${GA_AGREEMENTS:-}" ]; then
+    PLAN=$(derive context)
+    if ! grep -q '^die ' <<<"$PLAN"; then
+      run "$PLAN"
+      echo
+      snapshot with-permissions
+    fi
+  fi
   derive read
 else
   PLAN=$(derive "$COMMAND")
