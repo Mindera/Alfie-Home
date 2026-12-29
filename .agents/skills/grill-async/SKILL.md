@@ -6,10 +6,10 @@ disable-model-invocation: true
 
 `/grill-with-docs` held on a **board**: one GitHub Discussion the whole team answers on, in their own time. The **driver** is the teammate running the current round; any teammate can run one.
 
-Call the Skill tool twice, for "grilling" and "domain-modeling". They govern how questions are found, worded and turned into docs. This skill moves two things:
+Call the Skill tool twice, for "grilling" and "domain-modeling". They govern how questions are found and worded, and which glossary terms and ADRs the decisions call for. This skill moves two things:
 
 - **The round is asked and answered on the board.** Post each round to the discussion and end your turn; the answers are read from the board on the next run. The driver answers there too, so the terminal carries only a short report of what you posted.
-- **Docs are written once, at Finish.** Until then, settled terms and decisions live in the board's Decisions so far.
+- **Docs are written after the session, with the code.** Settled terms and decisions live in the board's Decisions so far, and Finish names the glossary terms and ADRs still to write.
 
 The board is the session's only state: every run rebuilds the design tree from `read`.
 
@@ -17,7 +17,7 @@ The board is the session's only state: every run rebuilds the design tree from `
 
 Every read and write of a board goes through [`board.sh`](board.sh), beside this file. It owns the board's format and every GitHub call: question numbers, markers, the lists in the body, who is team. You bring the judgement and pass it as arguments. `board.sh --help` lists each command's arguments.
 
-Version stamp: `2026-12-29c`
+Version stamp: `2026-12-29d`
 
 - Pass the version stamp to every command as `--stamp <stamp>`. It shows you work from this text as it is now. When a command answers "load the skill again", read this file again in full and take the stamp from it.
 - Every command first compares this folder with `origin/main`. When they differ, or GitHub cannot be reached for the comparison, it stops with nothing read or posted: end the run and give the driver its message, with the command it prints.
@@ -42,7 +42,7 @@ Version stamp: `2026-12-29c`
 | `summary` | post the 🏁 summary of every decision |
 | `context` | rewrite Topic, Context or Waiting in the body, set `--agreements`, and bring the counts under Open up to date |
 | `close` | close the board as resolved |
-| `finish` | post the docs answer and the resolution, then close the board |
+| `finish` | post the resolution as the last comment on the board and on a GitHub source ticket, then close the board; a wayfinder source ticket is closed too, with its line added to the map |
 
 ## Pick the branch
 
@@ -107,10 +107,14 @@ The board is public text, so a reply is an **answer**: it settles, disputes or a
 
 ## Finish
 
-The driver's run on a 🏁 summary that drew only confirmations is their confirmation of shared understanding.
+The driver's run on a 🏁 summary that drew only confirmations is their confirmation of shared understanding. Finish posts one **resolution** and closes the board. The resolution lists the work that follows, and the driver starts each piece of it in a run of their own.
 
-1. Write the docs as domain-modeling prescribes, from Decisions so far: glossary terms and any ADR that passes its three tests, in the context each belongs to, as a PR under that repo's rules.
-2. `finish` the board with the docs PR, or with why no docs are needed, and each follow-up the session agreed. It posts the **resolution** on a GitHub source ticket, prints it, and closes the board.
-3. Leave a plain source ticket open. For a wayfinder ticket, read [`/wayfinder`](../wayfinder/SKILL.md) and record the resolution and add the newly surfaced tickets as its "Work through the map" prescribes; the resolution `finish` posted is its resolution comment.
+1. Write the resolution's judgement parts from Decisions so far. The script lists the decisions itself.
+   - `--docs-to-write`: each glossary term the decisions coined or sharpened, with the context it belongs to, and each ADR that passes domain-modeling's three tests.
+   - `--ticket-text`: each piece of the source ticket's title or description the decisions made wrong, with what it should say now.
+   - `--follow-up "<repo>: <ticket>"`, once for each ticket the session agreed to raise.
+   - `--next-step`, when it is something other than the driver running `/to-spec`.
+   - `--map-line`, the decision in one line, when the source ticket is a wayfinder ticket. The script asks for it when it is missing.
+2. Run `finish` with those parts. It posts the resolution as the last comment on the board and on a GitHub source ticket, then closes the board as resolved. A wayfinder source ticket is closed too, and its line goes under the map's Decisions so far; the next `/wayfinder` session creates the follow-up tickets from the resolution. A plain source ticket stays open, with its text as it was.
 
-Done when the board is closed and the source ticket or the map, when there is one, shows the decisions. Report the follow-ups still owed, and that the decisions are now in this conversation for the driver to run `/to-spec` on when the work needs a spec.
+Done when `finish` reported the board closed. Report where the resolution was posted, anything `finish` said is still owed, and each part of the resolution as a step the driver can ask for next: the docs, the ticket text, the follow-up tickets, `/to-spec`.

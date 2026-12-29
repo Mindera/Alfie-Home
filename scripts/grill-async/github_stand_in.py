@@ -56,6 +56,7 @@ class GitHub:
         self.board = self.repository["discussion"]
         self.permissions = {}
         self.issue_comments = []
+        self.issues = {}
         self.recent_discussions = []
         self.boards = {}
         self.discussions_off = set()
@@ -122,6 +123,11 @@ class GitHub:
                     f" Source ticket: {source}\n\n## Topic\n\nAn earlier session.",
             "comments": {"nodes": [{"body": body, "authorAssociation": "MEMBER"} for body in comments]}})
         return url
+
+    def issue(self, repo, number, title="A ticket", labels=(), body="", parent=None):
+        self.issues[f"{repo}#{number}"] = {
+            "number": number, "title": title, "state": "open", "body": body, "parent": parent,
+            "labels": [{"name": name} for name in labels], "html_url": f"https://github.com/{repo}/issues/{number}"}
 
     def ask(self, number, title="A new question", at=NOW):
         return self.comment(f"🤖 ❓ **Q{number}** - **{title}**: which way?\n\n➡️ The first way.", at=at)
@@ -218,6 +224,17 @@ class GitHub:
                                 "body": payload["body"]},
                                lambda: self.issue_comments.append({**self.writes[-1], "html_url": ISSUE_COMMENT}),
                                lambda _: {"html_url": ISSUE_COMMENT})
+        issue = re.fullmatch(r"/repos/([^/]+/[^/]+)/issues/(\d+)(/parent)?", path)
+        if issue:
+            repo, number, parent = issue.groups()
+            if f"{repo}#{number}" not in self.issues:
+                self.issue(repo, int(number))
+            found = self.issues[f"{repo}#{number}"]
+            if method == "GET":
+                return self.issues.get(f"{repo}#{found['parent']}") if parent else found
+            if method == "PATCH" and not parent:
+                return self._write({"write": "issue edit", "issue": f"{repo}#{number}", **payload},
+                                   lambda: found.update(payload), lambda _: found)
         self.other_requests.append(f"{method} {path}")
         return None
 
@@ -239,7 +256,7 @@ class GitHub:
                 self.end_headers()
                 self.wfile.write(body)
 
-            do_GET = do_POST = answer
+            do_GET = do_POST = do_PATCH = answer
 
             def address_string(self):
                 return "local"

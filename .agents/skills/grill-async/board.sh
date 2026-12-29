@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-29c"
+STAMP="2026-12-29d"
 
 usage() {
   cat <<'EOF'
@@ -24,7 +24,8 @@ Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
   summary <board> [--intro <text>]
   context <board> [--topic <text>] [--context <text>] [--waiting <text>] [--agreements <N>]
   close <board>
-  finish <board> (--docs-pr <url> | --no-docs <why>) [--follow-up <text>]...
+  finish <board> [--docs-to-write <text>] [--ticket-text <text>] [--follow-up "<repo>: <ticket>"]...
+        [--next-step <text>] [--map-line <the decision in one line>]
 
 <board> is a discussion URL or <owner/repo>#<number>. A question is named by its number, Q7.
 A text value of @<path> is read from that file. --dry-run shows each post without sending it.
@@ -43,6 +44,12 @@ ask --from C<k> asks a team comment, named as read prints it, as a question; --b
 answer that comment states, and counts its author once.
 withdraw works when the teammate who started the board, or the one whose comment became the
 question, replied "withdraw" in its thread.
+finish posts one resolution as the last comment on the board and on a GitHub source ticket,
+then closes the board as resolved. The script lists the decisions; the options carry the rest:
+the glossary terms and ADRs still to write, the source ticket's title or description text that is
+now wrong, each agreed follow-up ticket with its repo, the next step. It creates and edits
+nothing else. A wayfinder source ticket is also closed, and --map-line, needed for it, is added
+with the ticket's link to the map's Decisions so far.
 --stamp takes the version stamp written in SKILL.md, beside this script.
 Every command first compares this folder with origin/main of Mindera/Alfie-Home and stops when
 they differ. --dev lets a differing folder run, to try a skill change before it merges.
@@ -302,11 +309,15 @@ def source_ticket:
   [.board.body | split("\n")[0] | capture("Source ticket: (?<repo>[\\w.-]+/[\\w.-]+)?#(?<n>[0-9]+)")][0] as $found
   | select($found != null) | {repo: ($found.repo // .board.repo), n: $found.n};
 
-def resolution($docs):
+def part($name; $none): arg($name) // "" | strip | or_else($none);
+def follow_ups: arg("FOLLOW_UPS") // "" | split([30] | implode) | map(strip | select(length > 0));
+def resolution:
   ["🤖 **Resolution** of the grilling session [\(.board.title | ltrimstr("Grilling: "))](\(.board.url)).",
    "**Decisions**", (.questions | decisions | or_else("None.")),
-   "**Follow-ups**", (arg("FOLLOW_UPS") // "" | split([30] | implode) | map(select(length > 0) | "- " + strip) | join("\n") | or_else("None.")),
-   "**Docs**: " + $docs]
+   "**Glossary terms and ADRs still to write**", part("DOCS_TO_WRITE"; "None."),
+   "**Source ticket text that is now wrong**", part("TICKET_TEXT"; "None."),
+   "**Follow-up tickets agreed, none created yet**", (follow_ups | map("- " + .) | join("\n") | or_else("None.")),
+   "**Next step**", part("NEXT_STEP"; "Run `/to-spec` on this board when the work needs a spec. The driver starts it, as they start every step listed above.")]
   | join("\n\n");
 
 def plan:
@@ -384,7 +395,7 @@ def plan:
     elif $command == "summary" then
       (.questions | map(select(.status == "open"))) as $open
       | (["🤖 🏁 **Summary.** " + (arg("INTRO") // "Every question is settled. The decisions:"), (.questions | decisions),
-          "Reply here or in a question'"'"'s thread to reopen anything. The next run turns this into docs."] | join("\n\n")) as $body
+          "Reply here or in a question'"'"'s thread to reopen anything. The next run posts the resolution and closes the board."] | join("\n\n")) as $body
       | if ($open | length) > 0 then refuse("Q\($open[0].n) is still open: the 🏁 summary waits until no question is open.")
         elif (.questions | decisions) == "" then refuse("Nothing is settled yet, so there is no 🏁 summary to post.")
         elif (.summary.body // "" | strip) == $body then say("Already on the board, not posted again: the 🏁 summary."), sync
@@ -400,12 +411,27 @@ def plan:
         (source_ticket | "issue \(.repo) \(.n) \("🤖 The board that grilled this ticket was abandoned: \(arg("ABANDON") | strip)\n\nBoard: \($m.board.url)" | @base64)"),
         say("The board is abandoned: no question on it is open any more.")
     elif $command == "finish" then
-      (if arg("DOCS_PR") then "Docs PR: " + arg("DOCS_PR") else "No docs needed: " + arg("NO_DOCS") end) as $docs
-      | resolution($docs) as $resolution
+      resolution as $resolution
+      | [source_ticket][0] as $ticket
+      | arg("WAYFINDER_URL") as $wayfinder
+      | (arg("MAP_LINE") // "" | strip | gsub("\\s*\n\\s*"; " ")) as $gist
+      | "- [\(arg("WAYFINDER_TITLE"))](\($wayfinder)): \($gist)" as $line
       | if .summary == null then refuse("There is no 🏁 summary on this board yet: post it and let the team confirm before Finish.")
-        else reply(.summary; "the 🏁 summary thread"; "🤖 " + $docs),
-          (source_ticket | "issue \(.repo) \(.n) \($resolution | @base64)"),
-          "close", say("Resolution:\n\n" + $resolution) end
+        elif any(follow_ups[]; test("^[\\w./-]+: \\S") | not) then
+          refuse("Write each --follow-up as \"<repo>: <ticket>\", like \"Alfie-iOS: build the menus from options\": the resolution lists a follow-up ticket with the repo it belongs to. Nothing was posted.")
+        elif $wayfinder and $gist == "" then
+          refuse("\($ticket.repo)#\($ticket.n) is a wayfinder ticket: finish closes it and adds its line to the map, so it needs --map-line <the decision in one line>. Nothing was posted.")
+        else
+          (if any(.threads[]; .mark == "agent" and (.body | strip) == $resolution)
+           then say("Already on the board, not posted again: the resolution.")
+           else post(null; "the resolution"; $resolution) end),
+          ($ticket // empty | "issue \(.repo) \(.n) \($resolution | @base64)"),
+          (select($wayfinder) | $ticket
+            | "close-ticket \(.repo) \(.n)",
+              if arg("MAP") then "map \(.repo) \(arg("MAP")) \($line | @base64)"
+              else say("The map of \(.repo)#\(.n) was not found, so its line is still owed. Add it to the map'"'"'s Decisions so far:\n\n\($line)") end),
+          "close", say("Resolution:\n\n" + $resolution)
+        end
     else error("unknown command") end;
 
 def find:
@@ -484,6 +510,20 @@ def closed_as:
        else "" end);
 .data.repository.discussions.nodes[] | select(ticket == $ENV.GA_TICKET)
 | if .closed then "closed \(.url) \(closed_as | @base64)" else "open \(.url)" end'
+
+MAP_JQ='
+def rstrip: sub("\\s+$"; "");
+.body // "" | split("\n") as $lines
+| if any($lines[]; startswith("- [") and contains("](" + $ENV.GA_WAYFINDER_URL + ")")) then empty
+  else [$lines | to_entries[] | select(.value | test("^## Decisions so far\\s*$")) | .key][0] as $at
+    | if $at == null then rstrip + "\n\n## Decisions so far\n\n" + $ENV.GA_LINE
+      else ([range($at + 1; $lines | length) | select($lines[.] | startswith("## "))][0] // ($lines | length)) as $end
+        | ($lines[:$end] | join("\n") | rstrip) as $head
+        | ($lines[$end:] | join("\n") | rstrip) as $tail
+        | $head + (if $head | endswith("## Decisions so far") then "\n\n" else "\n" end) + $ENV.GA_LINE
+          + (if $tail == "" then "" else "\n\n" + $tail end)
+      end
+  end'
 
 FOLDER_QUERY='query($owner:String!,$repo:String!,$expression:String!){repository(owner:$owner,name:$repo){
   object(expression:$expression){... on Tree{entries{name object{...F ... on Tree{entries{name object{...F}}}}}}}}}
@@ -591,7 +631,9 @@ derive() {
     i=$((i + 1))
   done
   env "${chunks[@]}" GA_MODE="$1" gh api graphql -f query='query{viewer{login}}' \
-    --jq "$LIB_JQ"' model | if arg("MODE") == "read" then read elif arg("MODE") == "find" then find else plan end' \
+    --jq "$LIB_JQ"' model | arg("MODE") as $mode
+      | if $mode == "read" then read elif $mode == "find" then find
+        elif $mode == "source" then source_ticket | "\(.repo) \(.n)" else plan end' \
     2>"$WORK/error" </dev/null || read_failed
 }
 
@@ -699,6 +741,66 @@ comment_on_ticket() {
   echo "Commented on $repo#$number: $url"
 }
 
+wayfinder_ticket() {
+  local ticket repo number found title parent
+  ticket=$(derive source)
+  [ -n "$ticket" ] || return 0
+  read -r repo number <<<"$ticket"
+  found=$(gh api "repos/$repo/issues/$number" --jq '
+    select(any(.labels[]; .name | startswith("wayfinder:") and . != "wayfinder:map"))
+    | "\(.html_url) \(.title | @base64) \([.body // "" | capture("(?m)^Part of #(?<n>[0-9]+)").n][0] // "")"' \
+    2>"$WORK/error" </dev/null) ||
+    die 1 "GitHub could not read the source ticket $repo#$number, so Finish cannot tell whether it is a wayfinder ticket. Nothing was posted. $(cat "$WORK/error")"
+  [ -n "$found" ] || return 0
+  read -r GA_WAYFINDER_URL title GA_MAP <<<"$found"
+  GA_WAYFINDER_TITLE=$(decode "$title")
+  parent=$(gh api "repos/$repo/issues/$number/parent" \
+    --jq 'select(any(.labels[]; .name == "wayfinder:map")) | .number' 2>/dev/null </dev/null) || parent=""
+  GA_MAP=${parent:-$GA_MAP}
+  export GA_WAYFINDER_URL GA_WAYFINDER_TITLE
+  [ -z "$GA_MAP" ] || export GA_MAP
+}
+
+close_ticket() {
+  local ticket="$1#$2"
+  if [ -n "$DRY_RUN" ]; then
+    printf -- '--- would close %s ---\n\n' "$ticket"
+    return 0
+  fi
+  if [ "$(ticket_state "$1" "$2")" = closed ]; then
+    echo "Already closed, left as it is: $ticket"
+    return 0
+  fi
+  gh api -X PATCH "repos/$1/issues/$2" -f state=closed -f state_reason=completed >/dev/null 2>&1 </dev/null ||
+    [ "$(ticket_state "$1" "$2")" = closed ] || unconfirmed "$ticket" "The ticket is still open."
+  echo "Closed $ticket."
+}
+
+ticket_state() {
+  gh api "repos/$1/issues/$2" --jq .state 2>/dev/null </dev/null || true
+}
+
+with_the_line() {
+  GA_LINE="$(cat "$WORK/body")" gh api "repos/$1/issues/$2" --jq "$MAP_JQ" 2>/dev/null </dev/null
+}
+
+add_to_map() {
+  local map="$1#$2" owed="Missing: the ticket's line under Decisions so far."
+  to_file "$3"
+  if [ -n "$DRY_RUN" ]; then
+    would "add to Decisions so far of the map $map"
+    return 0
+  fi
+  with_the_line "$1" "$2" >"$WORK/map" || unconfirmed "the map $map" "$owed"
+  if [ ! -s "$WORK/map" ]; then
+    echo "Already on the map $map, not added again."
+    return 0
+  fi
+  gh api -X PATCH "repos/$1/issues/$2" -F body=@"$WORK/map" >/dev/null 2>&1 </dev/null ||
+    { with_the_line "$1" "$2" >"$WORK/check" && [ ! -s "$WORK/check" ]; } || unconfirmed "the map $map" "$owed"
+  echo "Added to Decisions so far of the map $map."
+}
+
 repo_query() {
   GA_MODE="$1" gh api graphql -f owner="$OWNER" -f repo="$REPO" -f query="$REPO_QUERY" --jq "$LIB_JQ start" \
     2>"$WORK/error" </dev/null || read_failed
@@ -781,6 +883,8 @@ run() {
       close) close_board "$a" ;;
       issue) comment_on_ticket "$a" "$b" "$c" ;;
       create) create_board "$a" "$b" "$c" "$d" ;;
+      close-ticket) close_ticket "$a" "$b" ;;
+      map) add_to_map "$a" "$b" "$c" ;;
     esac
   done <<<"$plan"
 }
@@ -800,7 +904,7 @@ options_of() {
     reopen) echo "--because" ;;
     summary) echo "--intro" ;;
     context) echo "--topic --context --waiting --agreements" ;;
-    finish) echo "--docs-pr --no-docs --follow-up" ;;
+    finish) echo "--docs-to-write --ticket-text --follow-up --next-step --map-line" ;;
   esac
 }
 
@@ -912,7 +1016,6 @@ case $COMMAND in
     fi
     ;;
   reask) need --title --body --recommend ;;
-  finish) [ -n "${GA_DOCS_PR:-}${GA_NO_DOCS:-}" ] && [ -z "${GA_DOCS_PR:+${GA_NO_DOCS:-}}" ] || die 2 "finish needs --docs-pr or --no-docs, one of them." ;;
 esac
 
 snapshot with-permissions
@@ -930,6 +1033,7 @@ elif [ "$COMMAND" = read ]; then
   fi
   derive read
 else
+  [ "$COMMAND" != finish ] || wayfinder_ticket
   PLAN=$(derive "$COMMAND")
   run "$PLAN"
 fi

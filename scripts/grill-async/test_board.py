@@ -3,7 +3,7 @@ import re
 import subprocess
 import unittest
 
-from github_stand_in import ISSUE_COMMENT, NEW_BOARD, NOW, SKILL_DIR, GitHub, thumbs
+from github_stand_in import HOME, ISSUE_COMMENT, NEW_BOARD, NOW, SKILL_DIR, GitHub, thumbs
 
 SCRIPT = os.path.join(SKILL_DIR, "board.sh")
 BOARD = "https://github.com/Mindera/Alfie-Home/discussions/19"
@@ -796,7 +796,7 @@ class WholeBoard(OpenBoard):
         summary, = self.github.posts()
         self.assertTrue(summary["body"].startswith("🤖 🏁 **Summary.** Every question is settled. The decisions:\n\n- **Q1 "))
         self.assertTrue(summary["body"].endswith(
-            "\n\nReply here or in a question's thread to reopen anything. The next run turns this into docs."))
+            "\n\nReply here or in a question's thread to reopen anything. The next run posts the resolution and closes the board."))
         listed = [line for line in summary["body"].split("\n") if line.startswith("- **Q")]
         self.assertEqual(len(listed), 18)
         self.assertIn(f"- **Q21 Where the cursor lives**: In the response body. ([thread]({self.q21['url']}))", listed)
@@ -826,41 +826,198 @@ class WholeBoard(OpenBoard):
 
 
 class Finish(OpenBoard):
+    PARTS = ("--docs-to-write", "Glossary: **cursor**, in the BFF context. No ADR.",
+             "--ticket-text", "The title still says \"first 10 variants\".",
+             "--follow-up", "Alfie-iOS: build the menus from `options`", "--follow-up", "Alfie-Android: the same")
+
     def setUp(self):
         super().setUp()
         self.github.comment("🤖 ✅ Settled: In the response body.", under=self.q21)
+        self.q22 = self.github.ask(22, "Page size")
+        self.github.comment("🤖 🚫 Withdrawn by @percy-ng", under=self.q22)
         self.summary = self.github.comment("🤖 🏁 **Summary.** Every question is settled.")
 
-    def test_posts_the_docs_link_and_the_resolution_then_closes(self):
-        self.source("Mindera/Alfie-BFF#77")
-        out = self.ok("finish", BOARD, "--docs-pr", "https://github.com/Mindera/Alfie-BFF/pull/204",
-                      "--follow-up", "iOS: build the menus from `options`", "--follow-up", "Android: the same")
-        docs, resolution, close = self.github.writes
-        self.assertEqual((docs["under"], docs["body"]),
-                         (self.summary["id"], "🤖 Docs PR: https://github.com/Mindera/Alfie-BFF/pull/204"))
-        self.assertEqual(resolution["issue"], "Mindera/Alfie-BFF#77")
-        self.assertIn(f"[product variants in the BFF, complete and with one meaning (AF-134)]({BOARD})", resolution["body"])
-        self.assertIn("- **Q21 Where the cursor lives**: In the response body.", resolution["body"])
-        self.assertIn("- iOS: build the menus from `options`\n- Android: the same", resolution["body"])
-        self.assertIn("https://github.com/Mindera/Alfie-BFF/pull/204", resolution["body"])
+    def no_source(self):
+        first, rest = self.github.board["body"].split("\n", 1)
+        self.github.board["body"] = first.split(" Source ticket:")[0] + "\n" + rest
+
+    def test_posts_the_resolution_as_the_last_comment_and_closes_as_resolved(self):
+        out = self.ok("finish", BOARD, *self.PARTS)
+        resolution, close = self.github.writes
+        self.assertEqual((resolution["write"], resolution["under"]), ("question", None))
+        self.assertEqual(self.github.threads[-1]["body"], resolution["body"])
         self.assertEqual(close, {"write": "close", "reason": "RESOLVED"})
         self.assertIn(resolution["body"], out)
+        self.assertIn("State: closed as resolved", self.ok("read", BOARD))
+
+    def test_the_resolution_lists_every_decision_withdrawn_questions_too(self):
+        self.ok("finish", BOARD, *self.PARTS)
+        body = self.github.writes[0]["body"]
+        self.assertTrue(body.startswith(
+            f"🤖 **Resolution** of the grilling session [product variants in the BFF, complete and with one meaning (AF-134)]({BOARD})."))
+        decisions = body.split("**Decisions**\n\n")[1].split("\n\n**")[0].split("\n")
+        self.assertEqual(len(decisions), 19)
+        self.assertIn(f"- **Q21 Where the cursor lives**: In the response body. ([thread]({self.q21['url']}))", decisions)
+        self.assertIn(f"- **Q22 Page size**: withdrawn by @percy-ng ([thread]({self.q22['url']}))", decisions)
+        self.assertFalse([line for line in decisions if line.startswith("- **Q4 ")])
+
+    def test_the_resolution_carries_the_parts_the_agent_wrote(self):
+        self.ok("finish", BOARD, *self.PARTS, "--next-step", "The driver runs `/to-spec` on Alfie-BFF.")
+        body = self.github.writes[0]["body"]
+        self.assertIn("**Glossary terms and ADRs still to write**\n\nGlossary: **cursor**, in the BFF context. No ADR.", body)
+        self.assertIn("**Source ticket text that is now wrong**\n\nThe title still says \"first 10 variants\".", body)
+        self.assertIn("**Follow-up tickets agreed, none created yet**\n\n"
+                      "- Alfie-iOS: build the menus from `options`\n- Alfie-Android: the same", body)
+        self.assertTrue(body.endswith("**Next step**\n\nThe driver runs `/to-spec` on Alfie-BFF."))
+
+    def test_a_part_the_agent_left_out_reads_none_and_the_next_step_is_to_spec(self):
+        self.ok("finish", BOARD)
+        body = self.github.writes[0]["body"]
+        self.assertIn("**Glossary terms and ADRs still to write**\n\nNone.", body)
+        self.assertIn("**Source ticket text that is now wrong**\n\nNone.", body)
+        self.assertIn("**Follow-up tickets agreed, none created yet**\n\nNone.", body)
+        self.assertIn("`/to-spec`", body.split("**Next step**\n\n")[1])
+
+    def test_a_github_source_ticket_gets_the_resolution_too_and_nothing_else(self):
+        self.source("Mindera/Alfie-BFF#77")
+        out = self.ok("finish", BOARD, *self.PARTS)
+        on_board, on_ticket, close = self.github.writes
+        self.assertEqual((on_ticket["write"], on_ticket["issue"]), ("issue comment", "Mindera/Alfie-BFF#77"))
+        self.assertEqual(on_ticket["body"], on_board["body"])
+        self.assertEqual(close["write"], "close")
+        self.assertIn("Commented on Mindera/Alfie-BFF#77", out)
+        self.assertEqual(self.github.other_requests, [])
 
     def test_a_ticket_in_the_board_repo_is_named_by_number_alone(self):
         self.source("#39")
-        self.ok("finish", BOARD, "--no-docs", "nothing new to name")
-        docs, resolution, _ = self.github.writes
-        self.assertEqual(docs["body"], "🤖 No docs needed: nothing new to name")
-        self.assertEqual(resolution["issue"], "Mindera/Alfie-Home#39")
+        self.ok("finish", BOARD)
+        self.assertEqual(self.written("issue comment")[0]["issue"], "Mindera/Alfie-Home#39")
 
-    def test_a_jira_ticket_gets_no_comment(self):
-        self.ok("finish", BOARD, "--no-docs", "nothing new to name")
-        self.assertEqual([w["write"] for w in self.github.writes], ["reply", "close"])
+    def test_a_jira_source_ticket_or_no_source_ticket_keeps_the_resolution_on_the_board(self):
+        self.ok("finish", BOARD, *self.PARTS)
+        self.assertEqual([w["write"] for w in self.github.writes], ["question", "close"])
+        self.github.writes.clear()
+        self.github.open_board()
+        self.no_source()
+        self.ok("finish", BOARD, "--next-step", "Nothing.")
+        self.assertEqual([w["write"] for w in self.github.writes], ["question", "close"])
+        self.assertEqual(self.github.other_requests, [])
 
-    def test_refuses_without_a_summary_or_a_docs_answer(self):
-        self.assertIn("--docs-pr or --no-docs", self.refused("finish", BOARD))
+    def test_the_removed_steps_are_refused(self):
+        self.assertIn("--docs-pr", self.refused("finish", BOARD, "--docs-pr", "https://github.com/Mindera/Alfie-BFF/pull/204"))
+        self.assertIn("--no-docs", self.refused("finish", BOARD, "--no-docs", "nothing new to name"))
+
+    def test_a_follow_up_names_its_repo(self):
+        err = self.refused("finish", BOARD, "--follow-up", "build the menus from options")
+        self.assertIn("<repo>: <ticket>", err)
+
+    def test_refuses_without_a_summary(self):
         self.github.threads[:] = [t for t in self.github.threads if not t["body"].startswith("🤖 🏁")]
-        self.assertIn("summary", self.refused("finish", BOARD, "--no-docs", "x"))
+        self.assertIn("summary", self.refused("finish", BOARD))
+
+    def test_a_finish_cut_before_the_close_is_completed_without_a_second_resolution(self):
+        self.source("Mindera/Alfie-BFF#77")
+        self.ok("finish", BOARD, *self.PARTS)
+        self.github.writes.clear()
+        self.github.open_board()
+        out = self.ok("finish", BOARD, *self.PARTS)
+        self.assertIn("Already on the board, not posted again: the resolution.", out)
+        self.assertIn("Already on Mindera/Alfie-BFF#77, not posted again", out)
+        self.assertEqual(self.github.writes, [{"write": "close", "reason": "RESOLVED"}])
+
+    def test_dry_run_shows_the_finish_and_sends_nothing(self):
+        self.source("Mindera/Alfie-BFF#77")
+        out = self.ok("--dry-run", "finish", BOARD, *self.PARTS)
+        self.assertEqual(self.github.writes, [])
+        self.assertIn("--- would post the resolution ---\n🤖 **Resolution**", out)
+        self.assertIn("--- would comment on Mindera/Alfie-BFF#77 ---", out)
+        self.assertIn("--- would close the board as resolved ---", out)
+
+
+class FinishWayfinder(OpenBoard):
+    TICKET = "https://github.com/Mindera/Alfie-Home/issues/29"
+    LINE = "Finish posts one resolution and closes the board."
+    MAP = ("## Destination\n\nA spec.\n\n## Decisions so far\n\n"
+           "- [An earlier ticket](https://github.com/Mindera/Alfie-Home/issues/25): N teammates.\n\n"
+           "## Not yet specified\n\n## Out of scope\n")
+
+    def setUp(self):
+        super().setUp()
+        self.github.comment("🤖 ✅ Settled: In the response body.", under=self.q21)
+        self.github.comment("🤖 🏁 **Summary.** Every question is settled.")
+        self.source("#29")
+        self.github.issue(HOME, 24, title="The way to the next version", labels=["wayfinder:map"], body=self.MAP)
+        self.github.issue(HOME, 29, title="What Finish does", labels=["wayfinder:grilling"], parent=24)
+
+    def test_posts_the_resolution_on_the_ticket_closes_it_and_adds_its_line_to_the_map(self):
+        out = self.ok("finish", BOARD, "--map-line", self.LINE, "--follow-up", "Alfie-Home: a ticket for the job")
+        on_board, on_ticket, closed, on_map, close = self.github.writes
+        self.assertEqual((on_ticket["issue"], on_ticket["body"]), ("Mindera/Alfie-Home#29", on_board["body"]))
+        self.assertEqual(closed, {"write": "issue edit", "issue": "Mindera/Alfie-Home#29",
+                                  "state": "closed", "state_reason": "completed"})
+        self.assertEqual((on_map["write"], on_map["issue"], list(on_map)), ("issue edit", "Mindera/Alfie-Home#24",
+                                                                            ["write", "issue", "body"]))
+        self.assertEqual(on_map["body"], self.MAP.replace(
+            "N teammates.\n", f"N teammates.\n- [What Finish does]({self.TICKET}): {self.LINE}\n"))
+        self.assertEqual(close, {"write": "close", "reason": "RESOLVED"})
+        self.assertIn("Closed Mindera/Alfie-Home#29", out)
+        self.assertIn("Mindera/Alfie-Home#24", out)
+
+    def test_new_tickets_are_listed_in_the_resolution_only(self):
+        self.ok("finish", BOARD, "--map-line", self.LINE, "--follow-up", "Alfie-Home: a ticket for the job")
+        self.assertIn("- Alfie-Home: a ticket for the job", self.github.writes[0]["body"])
+        self.assertEqual({w["write"] for w in self.github.writes}, {"question", "issue comment", "issue edit", "close"})
+        self.assertEqual(self.github.other_requests, [])
+
+    def test_the_first_line_under_an_empty_decisions_heading(self):
+        self.github.issues["Mindera/Alfie-Home#24"]["body"] = "## Decisions so far\n\n## Not yet specified\n"
+        self.ok("finish", BOARD, "--map-line", self.LINE)
+        self.assertEqual(self.written("issue edit")[1]["body"],
+                         f"## Decisions so far\n\n- [What Finish does]({self.TICKET}): {self.LINE}\n\n## Not yet specified\n")
+
+    def test_a_map_named_by_part_of_in_the_ticket_body(self):
+        self.github.issues["Mindera/Alfie-Home#29"].update(parent=None, body="Part of #24\n\n## Question\n\nWhat?")
+        self.ok("finish", BOARD, "--map-line", self.LINE)
+        self.assertEqual(self.written("issue edit")[1]["issue"], "Mindera/Alfie-Home#24")
+
+    def test_without_the_map_line_nothing_is_posted(self):
+        err = self.refused("finish", BOARD)
+        self.assertIn("--map-line", err)
+        self.assertIn("Mindera/Alfie-Home#29 is a wayfinder ticket", err)
+
+    def test_a_ticket_whose_map_is_not_found_is_closed_and_the_line_is_reported_owed(self):
+        self.github.issues["Mindera/Alfie-Home#29"]["parent"] = None
+        out = self.ok("finish", BOARD, "--map-line", self.LINE)
+        self.assertEqual([w["write"] for w in self.github.writes], ["question", "issue comment", "issue edit", "close"])
+        self.assertIn("was not found, so its line is still owed", out)
+        self.assertIn(f"- [What Finish does]({self.TICKET}): {self.LINE}", out)
+
+    def test_a_plain_github_ticket_stays_open_and_unedited(self):
+        self.github.issues["Mindera/Alfie-Home#29"]["labels"] = [{"name": "enhancement"}]
+        self.ok("finish", BOARD, "--map-line", self.LINE)
+        self.assertEqual([w["write"] for w in self.github.writes], ["question", "issue comment", "close"])
+
+    def test_a_finish_cut_before_the_close_adds_no_second_line_to_the_map(self):
+        self.ok("finish", BOARD, "--map-line", self.LINE)
+        self.github.writes.clear()
+        self.github.open_board()
+        out = self.ok("finish", BOARD, "--map-line", self.LINE)
+        self.assertIn("Already on the map", out)
+        self.assertEqual(self.github.writes, [{"write": "close", "reason": "RESOLVED"}])
+
+    def test_a_ticket_github_cannot_read_stops_finish_with_nothing_posted(self):
+        self.github.issues["Mindera/Alfie-Home#29"] = None
+        code, out, err = self.run_board("finish", BOARD, "--map-line", self.LINE)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("Nothing was posted", err)
+        self.assertEqual(self.github.writes, [])
+
+    def test_dry_run_shows_the_close_and_the_map_line_and_sends_nothing(self):
+        out = self.ok("--dry-run", "finish", BOARD, "--map-line", self.LINE)
+        self.assertEqual(self.github.writes, [])
+        self.assertIn("--- would close Mindera/Alfie-Home#29 ---", out)
+        self.assertIn(f"--- would add to Decisions so far of the map Mindera/Alfie-Home#24 ---\n"
+                      f"- [What Finish does]({self.TICKET}): {self.LINE}", out)
 
 
 class Start(BoardTest):
@@ -1003,7 +1160,8 @@ class NoJiraWrite(OpenBoard):
         self.ok(*Start.ARGS, "--source", "AF-134")
         self.ok("settle", BOARD, "Q21", "In the response body.")
         self.ok("summary", BOARD)
-        self.ok("finish", BOARD, "--no-docs", "nothing new to name")
+        self.ok("finish", BOARD, "--docs-to-write", "Nothing.", "--ticket-text", "AF-134's title is wrong.",
+                "--follow-up", "Alfie-BFF: page the variants")
         self.github.open_board()
         self.ok("read", BOARD, "--abandon", "Dropped.")
         self.assertEqual({w["write"] for w in self.github.writes}, {"board", "question", "reply", "body", "close"})
