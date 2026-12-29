@@ -3,7 +3,7 @@ import re
 import subprocess
 import unittest
 
-from github_stand_in import ISSUE_COMMENT, NEW_BOARD, SKILL_DIR, GitHub, thumbs
+from github_stand_in import ISSUE_COMMENT, NEW_BOARD, NOW, SKILL_DIR, GitHub, thumbs
 
 SCRIPT = os.path.join(SKILL_DIR, "board.sh")
 BOARD = "https://github.com/Mindera/Alfie-Home/discussions/19"
@@ -72,7 +72,7 @@ class StaleSkillFolder(BoardTest):
     def setUp(self):
         super().setUp()
         self.github.open_board()
-        self.github.comment("Yes", login="percy-ng", under=self.github.ask(21))
+        self.github.backed(self.github.ask(21), "percy-ng", "nhathoang-mindera")
 
     def assert_stopped_with_the_fix(self, *args):
         err = self.refused(*args)
@@ -222,6 +222,7 @@ class OpenBoard(BoardTest):
         super().setUp()
         self.github.open_board()
         self.q21 = self.github.ask(21, "Where the cursor lives")
+        self.github.backed(self.q21, "percy-ng", "nhathoang-mindera")
 
     def written(self, kind):
         return [w for w in self.github.writes if w["write"] == kind]
@@ -241,7 +242,7 @@ class Ask(OpenBoard):
         self.assertEqual(question["body"], "🤖 ❓ **Q131** - **Page size**: How big is a page?\n\n➡️ 250.")
         posted = self.github.thread(131)
         self.assertIn(f"Posted question Q131: {posted['url']}", out)
-        self.assertIn(f"- **Q131 Page size** ([thread]({posted['url']}))", self.body_section("Open"))
+        self.assertIn(f"- Q131: 0 of 2 · **Page size** ([thread]({posted['url']}))", self.body_section("Open"))
 
     def test_refuses_a_title_that_is_already_open(self):
         err = self.refused("ask", BOARD, "--title", "Where the cursor lives", "--body", "b", "--recommend", "r")
@@ -317,7 +318,7 @@ class Threads(OpenBoard):
         question, marker = self.github.posts()
         self.assertEqual(question["body"], "🤖 ❓ **Q22** - **Where the cursor lives**: Header or body?\n\n➡️ Body.")
         self.assertEqual((marker["under"], marker["body"]), (self.q21["id"], "🤖 ↪️ Asked again as Q22"))
-        self.assertIn("Q22 Where the cursor lives", self.body_section("Open"))
+        self.assertIn("- Q22: 0 of 2 · **Where the cursor lives**", self.body_section("Open"))
         self.assertNotIn("Q21", self.body_section("Open"))
         self.assertIn("Q21 asked again as Q22", self.ok("read", BOARD))
 
@@ -327,10 +328,164 @@ class Threads(OpenBoard):
         self.assertEqual((marker["under"], marker["body"]),
                          (self.github.thread(3)["id"], "🤖 🔄 Reopened: a reply under Q21 contradicts it"))
         self.assertNotIn("Q3 ", self.body_section("Decisions so far"))
-        self.assertIn("- **Q3 PDP only**", self.body_section("Open"))
+        self.assertIn(f"- Q3: 1 of 2 (@{self.github.viewer}) · **PDP only**", self.body_section("Open"))
         self.assertIn("Q3 open: PDP only", self.ok("read", BOARD))
         self.github.writes.clear()
         self.assertIn("Q21 is open", self.refused("reopen", BOARD, "Q21"))
+
+
+class Agreements(BoardTest):
+    def setUp(self):
+        super().setUp()
+        self.github.open_board()
+        self.github.permissions = {"nhathoang-mindera": "write", "percy-ng": "admin", "passer-by": "read",
+                                   self.github.viewer: "admin"}
+        self.q21 = self.github.ask(21, "Where the cursor lives", at=EARLIER)
+
+    def reply(self, body, login, at=NOW, **more):
+        return self.github.comment(body, login=login, at=at, under=self.q21, **more)
+
+    def open_line(self, number=21):
+        body = [w for w in self.github.writes if w["write"] == "body"][-1]["body"]
+        return next(line for line in body.split("\n") if line.startswith(f"- Q{number}:"))
+
+    def settle(self):
+        return self.run_board("settle", BOARD, "Q21", "In the response body.")
+
+    def assert_settle_refused(self, count):
+        code, out, err = self.settle()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn(f"Q21 has {count}", err)
+        self.assertIn("Nothing was posted", err)
+        self.assertEqual(self.github.writes, [])
+
+    def assert_settles(self):
+        code, out, err = self.settle()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(self.github.posts()[-1]["body"], "🤖 ✅ Settled: In the response body.")
+
+    def test_settle_is_refused_until_two_teammates_took_part(self):
+        self.assert_settle_refused("0 of 2")
+        self.reply("Yes", "percy-ng")
+        self.assert_settle_refused("1 of 2 (@percy-ng)")
+        self.reply("Yes", "nhathoang-mindera")
+        self.assert_settles()
+
+    def test_the_driver_counts_as_one_however_often_they_reply(self):
+        self.reply("Yes", self.github.viewer)
+        self.reply("Yes, really", self.github.viewer)
+        self.q21["reactions"] = thumbs(self.github.viewer)
+        self.assert_settle_refused(f"1 of 2 (@{self.github.viewer})")
+
+    def test_an_outsider_never_counts(self):
+        self.reply("Yes", "percy-ng")
+        self.reply("Yes", "passer-by", association="NONE")
+        self.q21["reactions"] = thumbs("passer-by", "stranger")
+        self.assert_settle_refused("1 of 2 (@percy-ng)")
+
+    def test_the_agent_never_counts(self):
+        self.reply("Yes", "percy-ng")
+        self.reply("🤖 Fact: it is in the header today.", self.github.viewer)
+        self.assert_settle_refused("1 of 2 (@percy-ng)")
+
+    def test_a_thumb_on_the_question_counts_its_teammate(self):
+        self.reply("Yes", "percy-ng")
+        self.q21["reactions"] = thumbs("nhathoang-mindera")
+        self.assert_settles()
+
+    def test_a_thumb_on_a_reply_counts_its_teammate(self):
+        self.reply("The body, as JSON", "percy-ng")["reactions"] = thumbs("nhathoang-mindera", "passer-by")
+        self.assert_settles()
+
+    def test_a_thumb_github_cannot_check_does_not_count(self):
+        self.github.permissions["nhathoang-mindera"] = None
+        self.reply("Yes", "percy-ng")
+        self.q21["reactions"] = thumbs("nhathoang-mindera")
+        self.assert_settle_refused("1 of 2 (@percy-ng)")
+
+    def test_read_names_the_latest_reply_or_thumb_of_each_teammate(self):
+        self.q21["reactions"] = thumbs("nhathoang-mindera", "passer-by", at="2027-01-05T10:00:00Z")
+        first = self.reply("Header", "percy-ng", at="2027-01-05T11:00:00Z")
+        self.reply("Body after all", "nhathoang-mindera", at="2027-01-05T12:00:00Z")
+        self.reply("Body", self.github.viewer, at="2027-01-05T13:00:00Z")
+        first["reactions"] = thumbs(self.github.viewer, at="2027-01-05T14:00:00Z")
+        out = self.ok("read", BOARD)
+        self.assertIn("Agreements needed: 2", out.split("\n\n")[0])
+        thread = self.section(out, "Q21 ")
+        self.assertIn(
+            "  teammates who took part: 3 of 2 needed\n"
+            "      @percy-ng: reply of 2027-01-05T11:00:00Z\n"
+            "      @nhathoang-mindera: reply of 2027-01-05T12:00:00Z\n"
+            f"      @{self.github.viewer}: 👍 of 2027-01-05T14:00:00Z on @percy-ng's reply of 2027-01-05T11:00:00Z\n",
+            thread)
+        self.assertNotIn("@passer-by:", thread)
+
+    def test_read_shows_a_thumb_on_the_question_as_backing_the_recommendation(self):
+        self.q21["reactions"] = thumbs("nhathoang-mindera", at="2027-01-05T10:00:00Z")
+        thread = self.section(self.ok("read", BOARD), "Q21 ")
+        self.assertIn("  teammates who took part: 1 of 2 needed\n"
+                      "      @nhathoang-mindera: 👍 of 2027-01-05T10:00:00Z on the question, backs the recommendation\n",
+                      thread)
+
+    def test_an_open_question_is_listed_with_its_count(self):
+        self.reply("Yes", "percy-ng")
+        self.ok("fact", BOARD, "Q21", "it is in the header today.")
+        self.assertEqual(self.open_line(),
+                         f"- Q21: 1 of 2 (@percy-ng) · **Where the cursor lives** ([thread]({self.q21['url']}))")
+        self.q21["reactions"] = thumbs("nhathoang-mindera", at="2027-01-05T10:00:00Z")
+        self.ok("context", BOARD)
+        self.assertIn("- Q21: 2 of 2 (@percy-ng, @nhathoang-mindera) · ", self.open_line())
+
+    def test_a_fact_keeps_earlier_agreements(self):
+        self.reply("Yes", "percy-ng", at="2027-01-05T10:00:00Z")
+        self.reply("Yes", "nhathoang-mindera", at="2027-01-05T10:00:00Z")
+        self.reply("🤖 Fact: it is in the header today.", self.github.viewer, at="2027-01-05T11:00:00Z")
+        self.assert_settles()
+
+    def test_a_fact_that_changes_the_recommendation_drops_earlier_agreements(self):
+        self.reply("Yes", "percy-ng", at="2027-01-05T07:00:00Z")
+        self.q21["reactions"] = thumbs("nhathoang-mindera", at="2027-01-05T07:00:00Z")
+        self.ok("fact", BOARD, "Q21", "the header is cut at 8 KB.", "--recommend", "The body.")
+        self.assertEqual(self.github.posts()[-1]["body"],
+                         "🤖 Fact: the header is cut at 8 KB.\n\n➡️ Recommended now: The body.")
+        self.assertIn("- Q21: 0 of 2 · ", self.open_line())
+        self.github.writes.clear()
+        self.assert_settle_refused("0 of 2")
+        self.reply("Yes, the body", "percy-ng", at="2027-01-05T10:00:00Z")
+        self.reply("Yes", "nhathoang-mindera", at="2027-01-05T10:00:00Z")
+        self.assert_settles()
+
+    def test_agreements_changed_on_a_later_run_holds_for_every_open_question(self):
+        self.github.ask(22, "Page size")
+        self.reply("Yes", "percy-ng")
+        self.ok("context", BOARD, "--agreements", "1")
+        self.assertIn("Agreements needed: 1\n", self.github.board["body"])
+        self.assertNotIn("Agreements needed: 2", self.github.board["body"])
+        self.assertIn("- Q21: 1 of 1 (@percy-ng) · ", self.open_line())
+        self.assertIn("- Q22: 0 of 1 · ", self.open_line(22))
+        self.assertIn("Agreements needed: 1", self.ok("read", BOARD))
+        self.assert_settles()
+        self.github.writes.clear()
+        self.ok("context", BOARD, "--agreements", "3")
+        self.ok("ask", BOARD, "--title", "Sort order", "--body", "b", "--recommend", "r")
+        self.assertIn("Agreements needed: 3\n", self.github.board["body"])
+        self.assertIn("- Q22: 0 of 3 · ", self.open_line(22))
+
+    def test_a_board_with_no_agreements_line_needs_two(self):
+        self.assertNotIn("Agreements needed", self.github.board["body"])
+        self.assertIn("Agreements needed: 2", self.ok("read", BOARD))
+        self.reply("Yes", "percy-ng")
+        self.assert_settle_refused("1 of 2")
+
+    def test_agreements_takes_a_whole_number_from_one_up(self):
+        for wrong in ("0", "two", "-1", "1.5"):
+            self.assertIn("--agreements", self.refused("context", BOARD, "--agreements", wrong))
+        self.assertIn("--agreements", self.refused("settle", BOARD, "Q21", "x", "--agreements", "1"))
+
+    def test_the_summary_needs_no_agreement(self):
+        self.github.comment("🤖 ✅ Settled: In the response body.", under=self.q21)
+        self.ok("summary", BOARD)
+        self.assertTrue(self.github.posts()[-1]["body"].startswith("🤖 🏁 **Summary.**"))
 
 
 class WholeBoard(OpenBoard):
@@ -356,7 +511,7 @@ class WholeBoard(OpenBoard):
         self.assertEqual(self.body_section("Topic"), topic)
         self.assertEqual(self.body_section("Context"), "New facts.")
         self.assertEqual(self.body_section("Waiting"), "- The rollout order: waits on Q21")
-        self.assertIn("A question stays open until a teammate replies.", self.body_section("How to take part"))
+        self.assertIn("Agreements needed: 2\n", self.body_section("How to take part"))
         self.assertEqual(self.github.posts(), [])
 
     def test_close_closes_as_resolved_and_a_closed_board_takes_no_post(self):
@@ -424,7 +579,8 @@ class Start(BoardTest):
                          ("Grilling: paging the PDP", "R_kgDOWA5P2Q", "DIC_kwDOWA5P2c4DM4DT"))
         self.assertTrue(board["body"].startswith(
             f"> 🤖 Async grilling session, run with `/grill-async`. Started by @{self.github.viewer}. Source ticket: #39\n\n"
-            "## Topic\n\nHow the PDP pages.\n\n## Context\n\nIt returns 10 today.\n\n## How to take part\n\n"))
+            "## Topic\n\nHow the PDP pages.\n\n## Context\n\nIt returns 10 today.\n\n## How to take part\n\n"
+            "Agreements needed: 2\n\n"))
         self.assertTrue(board["body"].endswith(
             "## Open\n\nNo question is open.\n\n## Decisions so far\n\nNone yet.\n\n## Waiting\n\n- Rollout: waits on Q1"))
         self.assertEqual(comment["issue"], "Mindera/Alfie-Home#39")
@@ -439,6 +595,10 @@ class Start(BoardTest):
     def test_stops_when_discussions_is_off(self):
         self.github.repository["hasDiscussionsEnabled"] = False
         self.assertIn("Discussions is off for Mindera/Alfie-Home", self.refused(*self.ARGS))
+
+    def test_agreements_sets_the_number_on_a_new_board(self):
+        self.ok(*self.ARGS, "--agreements", "1")
+        self.assertIn("## How to take part\n\nAgreements needed: 1\n\n", self.github.writes[0]["body"])
 
     def test_dry_run_creates_nothing(self):
         out = self.ok(*self.ARGS, "--source", "#39", "--dry-run")

@@ -111,6 +111,10 @@ class GitHub:
     def ask(self, number, title="A new question", at=NOW):
         return self.comment(f"🤖 ❓ **Q{number}** - **{title}**: which way?\n\n➡️ The first way.", at=at)
 
+    def backed(self, question, *logins):
+        for login in logins:
+            self.comment("Yes", login=login, under=question)
+
     def posts(self):
         return [w for w in self.writes if w["write"] in ("question", "reply")]
 

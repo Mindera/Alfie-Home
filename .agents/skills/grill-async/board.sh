@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-29a"
+STAMP="2026-12-29b"
 
 usage() {
   cat <<'EOF'
@@ -12,19 +12,24 @@ Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
 
   read <board>
   start <owner/repo> --title <t> --topic <text> --context <text> [--waiting <text>] [--source <ticket>]
+        [--agreements <N>]
   ask <board> --title <t> --body <text> --recommend <text>
-  fact <board> Q<n> <text>
+  fact <board> Q<n> <text> [--recommend <the new recommendation>]
   propose <board> Q<n> <decision>
   settle <board> Q<n> <decision>
   reask <board> Q<n> --title <t> --body <text> --recommend <text>
   reopen <board> Q<n> [--because <text>]
   summary <board> [--intro <text>]
-  context <board> [--topic <text>] [--context <text>] [--waiting <text>]
+  context <board> [--topic <text>] [--context <text>] [--waiting <text>] [--agreements <N>]
   close <board>
   finish <board> (--docs-pr <url> | --no-docs <why>) [--follow-up <text>]...
 
 <board> is a discussion URL or <owner/repo>#<number>. A question is named by its number, Q7.
 A text value of @<path> is read from that file. --dry-run shows each post without sending it.
+--agreements sets how many teammates must take part before settle works: 2 on a new board, and
+on a later run the new number holds for every open question. A teammate counts once per
+question, by a reply or a 👍. fact --recommend drops the question's earlier replies and 👍 from
+that count.
 --stamp takes the version stamp written in SKILL.md, beside this script.
 Every command first compares this folder with origin/main of Mindera/Alfie-Home and stops when
 they differ. --dev lets a differing folder run, to try a skill change before it merges.
@@ -131,6 +136,32 @@ def model:
      summary: ($threads | map(select(.summary)) | last),
      others: ($threads | map(select((.n or .summary) | not)))};
 
+def strip: sub("^\\s+"; "") | sub("\\s+$"; "");
+def arg($name): $ENV["GA_" + $name];
+def body_parts:
+  reduce split("\n")[] as $line ({at: "header", parts: {}};
+    if $line | IN("## Topic", "## Context", "## How to take part", "## Open", "## Decisions so far", "## Waiting")
+    then .at = $line[3:] else .parts[.at] += [$line] end)
+  | .parts | map_values(join("\n") | strip);
+
+def needed:
+  arg("AGREEMENTS")
+  // ([.board.body // "" | body_parts["How to take part"] // "" | split("\n")[]
+       | capture("^Agreements needed: (?<n>[0-9]+)$").n][0])
+  // "2" | tonumber;
+
+def recommendation_changed:
+  .recommendedAt // ([.replies[]? | select(.mark == "agent" and (.body | test("\n\n➡️ Recommended now: "))) | .createdAt] | max) // "";
+def took_part:
+  recommendation_changed as $since
+  | [(.thumbs[]? | select(.mark == "team") | {login, at, how: "👍 of \(.at) on the question, backs the recommendation"}),
+     (.replies[]?
+       | (select(.mark == "team") | {login, at: .createdAt, how: "reply of \(.createdAt)"}),
+         ((if .mark == "agent" then "the agent" else "@" + .login end) as $author | .createdAt as $posted
+           | .thumbs[] | select(.mark == "team") | {login, at, how: "👍 of \(.at) on \($author)'"'"'s reply of \($posted)"}))]
+  | map(select(.at > $since)) | group_by(.login) | map(max_by(.at)) | sort_by(.at);
+def count($needed): took_part | "\(length) of \($needed)" + (if length > 0 then " (" + (map("@" + .login) | join(", ")) + ")" else "" end);
+
 def stamp: (if .new then "NEW " else "" end) + "@\(.login) \(.mark) \(.createdAt)";
 def thumb_line($label):
   select((.thumbs | length) > 0)
@@ -142,11 +173,12 @@ def tally:
   [.thumbs[], .replies[].thumbs[]] | select(length > 0) | group_by(.login)
   | "  👍 per login: " + (map("@\(.[0].login) \(.[0].mark) \(length)") | join(", "));
 
-def question_lines:
+def question_lines($needed):
   (if .status == "settled" then "Q\(.n) settled: \(.title)", "  decision: \(.decision)"
    elif .status == "reasked" then "Q\(.n) asked again as Q\(.successor // "?"): \(.title)"
    else "Q\(.n) open: \(.title)", "  question:", (.text | block("      ")),
-        "  recommended:", (.rec | block("      "))
+        "  recommended:", (.rec | block("      ")),
+        "  teammates who took part: \(took_part | length) of \($needed) needed", (took_part[] | "      @\(.login): \(.how)")
    end),
   thumb_line("  👍 on the question"), replies_lines, tally;
 
@@ -170,11 +202,13 @@ def summary_state:
 def numbers($status): map(select(.status == $status));
 def read:
   (.questions | numbers("open")) as $open
+  | needed as $needed
   | "Board \(.board.repo)#\(.board.number): \(.board.title)",
     .board.url,
     "State: " + (if .board.closed then "closed as \(.board.stateReason // "resolved" | ascii_downcase)" else "open" end),
     ([.board.body | split("\n")[0] | capture("(?<line>Started by .*)$").line][0] // "Started by @\(.board.startedBy)."),
     "Driver: @\(.board.viewer)",
+    "Agreements needed: \($needed)",
     "Last run: \(.lastRun)",
     "Questions: \(.questions | length). Open: \(if ($open | length) > 0 then $open | map("Q\(.n)") | join(", ") else "none" end). Settled: \(.questions | numbers("settled") | length). Asked again: \(.questions | numbers("reasked") | length).",
     "New since the last run: " + news,
@@ -182,24 +216,16 @@ def read:
     (select(any(.questions[], .others[] | ., .replies[]; .thumbsMore))
       | "Warning: a comment has more than 20 👍; only the first 20 were read."),
     "",
-    (.questions[] | question_lines),
+    (.questions[] | question_lines($needed)),
     (.summary // empty | "🏁 summary thread:", replies_lines),
     (select((.others | length) > 0) | "Other comments:", (.others[] | reply_lines, (.replies[] | reply_lines | "    " + .)));
 
-def strip: sub("^\\s+"; "") | sub("\\s+$"; "");
-def arg($name): $ENV["GA_" + $name];
 def say($text): "say \($text | @base64)";
 def refuse($text): "die 2 \($text | @base64)";
 def post($parent; $label; $body): "comment \($parent // "-") \($label | @base64) \($body | strip | @base64)";
 
-def how_to_take_part:
-  "Each comment below is one question with a recommended answer. Reply in its thread: \"yes\" accepts the recommendation, anything else disagrees, adds a fact, or asks back. A question stays open until a teammate replies. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. A question in dispute is asked again under a new number; once that one is settled, it stays settled.";
-
-def body_parts:
-  reduce split("\n")[] as $line ({at: "header", parts: {}};
-    if $line | IN("## Topic", "## Context", "## How to take part", "## Open", "## Decisions so far", "## Waiting")
-    then .at = $line[3:] else .parts[.at] += [$line] end)
-  | .parts | map_values(join("\n") | strip);
+def how_to_take_part($needed):
+  "Agreements needed: \($needed)\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled.";
 
 def decision_line: "- **Q\(.n) \(.title)**: \(.decision) ([thread](\(.url)))";
 def decisions: map(select(.status == "settled") | decision_line) | join("\n");
@@ -207,11 +233,12 @@ def or_else($text): if . == null or . == "" then $text else . end;
 
 def render_body($header):
   (.board.body // "" | body_parts) as $old
+  | needed as $needed
   | [($header // $old.header),
      "## Topic", (arg("TOPIC") // $old.Topic // ""),
      "## Context", (arg("CONTEXT") // $old.Context // ""),
-     "## How to take part", how_to_take_part,
-     "## Open", (.questions | map(select(.status == "open") | "- **Q\(.n) \(.title)** ([thread](\(.url)))") | join("\n") | or_else("No question is open.")),
+     "## How to take part", how_to_take_part($needed),
+     "## Open", (.questions | map(select(.status == "open") | "- Q\(.n): \(count($needed)) · **\(.title)** ([thread](\(.url)))") | join("\n") | or_else("No question is open.")),
      "## Decisions so far", (.questions | decisions | or_else("None yet.")),
      "## Waiting", (arg("WAITING") // $old.Waiting | or_else("Nothing is waiting."))]
   | map(strip) | join("\n\n");
@@ -245,6 +272,7 @@ def plan:
   | arg("MODE") as $command
   | (arg("Q") // "0" | tonumber) as $n
   | (.questions | map(select(.n == $n))[0]) as $q
+  | needed as $needed
   | "board \(.board.id)",
     if .board.closed then refuse("This board is closed: its session is finished. Nothing was posted.")
     elif ($command | IN("fact", "propose", "settle", "reask", "reopen")) and $q == null then
@@ -253,10 +281,17 @@ def plan:
       next_number as $next | open_with_title(arg("TITLE"); 0) as $same
       | if $same then refuse("\"\(arg("TITLE"))\" is already asked as Q\($same.n) and still open.")
         else post(null; "question Q\($next)"; question_body($next)), (asked($next) | sync) end
-    elif $command == "fact" then reply($q; "Q\($n)"; "🤖 Fact: " + arg("TEXT")), sync
+    elif $command == "fact" then
+      if arg("RECOMMEND") then
+        reply($q; "Q\($n)"; "🤖 Fact: \(arg("TEXT") | strip)\n\n➡️ Recommended now: \(arg("RECOMMEND"))"),
+        say("The recommendation of Q\($n) changed, so earlier replies and 👍 no longer count towards its \($needed)."),
+        (with_question($n; .recommendedAt = "9999") | sync)
+      else reply($q; "Q\($n)"; "🤖 Fact: " + arg("TEXT")), sync end
     elif $command == "propose" then reply($q; "Q\($n)"; "🤖 Proposed: " + arg("TEXT")), sync
     elif $command == "settle" then
       if $q.status != "open" then refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
+      elif ($q | took_part | length) < $needed then
+        refuse("Q\($n) has \($q | count($needed)): settle takes \($needed) teammates who replied or gave a 👍 in its thread. The agent and outsiders do not count. Q\($n) stays open. Nothing was posted.")
       else post($q.id; "reply in Q\($n)"; "🤖 ✅ Settled: " + arg("TEXT")),
         (with_question($n; . + {status: "settled", decision: (arg("TEXT") | strip | split("\n")[0])}) | sync) end
     elif $command == "reask" then
@@ -605,11 +640,12 @@ text_value() {
 
 options_of() {
   case $1 in
-    start) echo "--title --topic --context --waiting --source" ;;
+    start) echo "--title --topic --context --waiting --source --agreements" ;;
     ask | reask) echo "--title --body --recommend" ;;
+    fact) echo "--recommend" ;;
     reopen) echo "--because" ;;
     summary) echo "--intro" ;;
-    context) echo "--topic --context --waiting" ;;
+    context) echo "--topic --context --waiting --agreements" ;;
     finish) echo "--docs-pr --no-docs --follow-up" ;;
   esac
 }
@@ -660,6 +696,7 @@ SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [ "$GIVEN_STAMP" = "$STAMP" ] ||
   die 2 "Load the skill again: this command did not carry the current version stamp of /grill-async. Read $SKILL_DIR/SKILL.md in full, follow it, and pass the stamp it names as --stamp. Nothing was read or posted."
 stop_when_stale
+[[ ${GA_AGREEMENTS-1} =~ ^[1-9][0-9]*$ ]] || die 2 "--agreements takes a whole number from 1 up."
 
 case $COMMAND in
   read | ask | fact | propose | settle | reask | reopen | summary | context | close | finish) ;;
@@ -668,7 +705,8 @@ case $COMMAND in
     [[ ${POSITIONAL[0]:-} =~ ^([^/#]+)/([^/#]+)$ ]] || die 2 "start needs the host repo as <owner/repo>."
     OWNER=${BASH_REMATCH[1]} REPO=${BASH_REMATCH[2]} NUMBER=""
     export GA_REPO="$OWNER/$REPO"
-    run "$(repo_query start)"
+    PLAN=$(repo_query start)
+    run "$PLAN"
     exit 0
     ;;
   *)
@@ -698,10 +736,10 @@ case $COMMAND in
   finish) [ -n "${GA_DOCS_PR:-}${GA_NO_DOCS:-}" ] && [ -z "${GA_DOCS_PR:+${GA_NO_DOCS:-}}" ] || die 2 "finish needs --docs-pr or --no-docs, one of them." ;;
 esac
 
+snapshot with-permissions
 if [ "$COMMAND" = read ]; then
-  snapshot with-permissions
   derive read
 else
-  snapshot
-  run "$(derive "$COMMAND")"
+  PLAN=$(derive "$COMMAND")
+  run "$PLAN"
 fi
