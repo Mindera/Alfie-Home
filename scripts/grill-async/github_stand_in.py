@@ -18,6 +18,8 @@ NOW = "2027-01-05T09:00:00Z"
 HOME = "Mindera/Alfie-Home"
 ISSUE_COMMENT = "https://github.com/Mindera/Alfie-Home/issues/39#issuecomment-1"
 NEW_BOARD = "https://github.com/Mindera/Alfie-Home/discussions/77"
+MAIN_FOLDER = "main:.agents/skills/grill-async"
+FOLDER_QUERY_LEVELS = 2
 
 
 def skill_folder():
@@ -30,7 +32,7 @@ def skill_folder():
     return files
 
 
-def tree(files):
+def tree(files, levels=FOLDER_QUERY_LEVELS):
     entries = {}
     for path, text in files.items():
         name, _, rest = path.partition("/")
@@ -38,8 +40,17 @@ def tree(files):
             entries.setdefault(name, {})[rest] = text
         else:
             entries[name] = text
-    return {"entries": [{"name": name, "object": tree(of) if isinstance(of, dict) else {"text": of}}
+    if not levels:
+        return {}
+    return {"entries": [{"name": name, "type": "tree", "object": tree(of, levels - 1)} if isinstance(of, dict)
+                        else {"name": name, "type": "blob", "object": {"text": of}}
                         for name, of in entries.items()]}
+
+
+def folder(files, expression):
+    inside = expression.partition(MAIN_FOLDER)[2].strip("/")
+    prefix = inside and inside + "/"
+    return tree({path[len(prefix):]: text for path, text in files.items() if path.startswith(prefix)})
 
 
 def thumbs(*logins, at=NOW):
@@ -68,6 +79,8 @@ class GitHub:
         self.skill_checks = []
         self.fail_next_write = None
         self.reads_fail = False
+        self.reads_fail_after_a_write = False
+        self.issue_comments_unlisted = False
         self.skill_files = skill_folder()
         self.skill_check_fails = False
         self._ids = 0
@@ -194,7 +207,7 @@ class GitHub:
             if self.skill_check_fails:
                 return None
             self.skill_checks.append(variables)
-            return {"repository": {"object": tree(self.skill_files)}}
+            return {"repository": {"object": folder(self.skill_files, variables["expression"])}}
         if self.reads_fail:
             return None
         if "node(id:" in query:
@@ -222,7 +235,11 @@ class GitHub:
         return {"viewer": {"login": self.viewer}}
 
     def _write(self, record, apply, answer):
-        failure, self.fail_next_write = self.fail_next_write, None
+        if isinstance(self.fail_next_write, list):
+            failure = self.fail_next_write.pop(0) if self.fail_next_write else None
+        else:
+            failure, self.fail_next_write = self.fail_next_write, None
+        self.reads_fail = self.reads_fail or self.reads_fail_after_a_write
         if failure == "lost":
             return None
         self.writes.append(record)
@@ -235,6 +252,8 @@ class GitHub:
             level = self.permissions.get(permission.group(1), "none")
             return level and {"permission": level}
         comments = re.fullmatch(r"/repos/([^/]+/[^/]+)/issues/(\d+)/comments", path.split("?")[0])
+        if comments and method == "GET" and self.issue_comments_unlisted:
+            return None
         if comments and method == "GET":
             return [c for c in self.issue_comments if c["issue"] == "#".join(comments.groups())]
         if comments:

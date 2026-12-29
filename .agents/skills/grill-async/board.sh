@@ -4,10 +4,18 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-29e"
+STAMP="2026-12-29f"
+
+DEFAULT_AGREEMENTS=2
+MAX_FACTS=2
+HIDE_AFTER_ROUNDS=3
+THUMBS_READ=20
+ENV_CHUNK=100000
+
+unset ${!GA_@}
 
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
 
   read <board> [the driver's other arguments, word for word]
@@ -37,14 +45,14 @@ read <board> starts a round, one for each run: it writes Round <k> to the board 
 marker that closes a thread records its round. It prints a closed thread as one line, or in full
 when a team reply or 👍 is newer than the closing marker, and shows such a thread again when it
 was hidden. read --all prints every thread in full and read Q<n> that one; they start no round.
-context ends a run: it hides a closed thread, question and replies, once the round is 3 or more
+context ends a run: it hides a closed thread, question and replies, once the round is $HIDE_AFTER_ROUNDS or more
 past its marker's round with no team reply or 👍 since. Settled threads are hidden as resolved,
 the others as outdated. reopen shows a hidden thread again first. A thread whose marker records
 no round is never hidden.
---agreements sets how many teammates must take part before settle works: 2 on a new board, and
+--agreements sets how many teammates must take part before settle works: $DEFAULT_AGREEMENTS on a new board, and
 on a later run the new number holds for every open question. A teammate counts once per
 question, by a reply or a 👍. fact --recommend drops the question's earlier replies and 👍 from
-that count. A thread takes 2 facts; reask puts them into the new question.
+that count. A thread takes $MAX_FACTS facts; reask puts them into the new question.
 --source is a GitHub issue (owner/repo#12 or its URL) or a Jira key (AF-134). The board starts in
 the issue's repo, or on Mindera/Alfie-Home for a Jira key or no ticket; --repo, from the driver
 only, overrides that. where and start stop when Discussions is off there or the ticket has an
@@ -54,7 +62,8 @@ answer that comment states, and counts its author once.
 withdraw works when the teammate who started the board, or the one whose comment became the
 question, replied "withdraw" in its thread.
 finish posts one resolution as the last comment on the board and on a GitHub source ticket,
-then closes the board as resolved. The script lists the decisions; the options carry the rest:
+then closes the board as resolved. It is refused while a question is open or the 🏁 summary is
+missing. The script lists the decisions; the options carry the rest:
 the glossary terms and ADRs still to write, the source ticket's title or description text that is
 now wrong, each agreed follow-up ticket with its repo, the next step. It creates and edits
 nothing else. A wayfinder source ticket is also closed, and --map-line, needed for it, is added
@@ -62,7 +71,7 @@ with the ticket's link to the map's Decisions so far.
 --stamp takes the version stamp written in SKILL.md, beside this script.
 Every command first compares this folder with origin/main of Mindera/Alfie-Home and stops when
 they differ. --dev lets a differing folder run, to try a skill change before it merges.
-Exit codes: 0 done, 1 GitHub failed, 2 refused.
+Exit codes: 0 done, 1 GitHub or this script failed, 2 refused.
 EOF
 }
 
@@ -76,7 +85,7 @@ trap 'rm -rf "$WORK"' EXIT
 SNAP="$WORK/snapshot"
 
 COMMENT_FIELDS='fragment C on DiscussionComment{id url body createdAt isMinimized author{login} authorAssociation
-  reactions(first:20,content:THUMBS_UP){pageInfo{hasNextPage} nodes{createdAt user{login}}}}'
+  reactions(first:'"$THUMBS_READ"',content:THUMBS_UP){pageInfo{hasNextPage} nodes{createdAt user{login}}}}'
 
 BOARD_QUERY='query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){
   viewer{login}
@@ -113,12 +122,22 @@ else
     (.comments.pageInfo | select(.hasNextPage) | "more-comments \(.endCursor)")
 end'
 
-LIB_JQ='
+SHARED_JQ='
+def team_association: IN("OWNER", "MEMBER", "COLLABORATOR");
+def github_source: [capture("Source ticket: (?<repo>[\\w.-]+/[\\w.-]+)?#(?<n>[0-9]+)")][0];
+'
+
+LIB_JQ="$SHARED_JQ
+def default_agreements: $DEFAULT_AGREEMENTS;
+def max_facts: $MAX_FACTS;
+def hide_after_rounds: $HIDE_AFTER_ROUNDS;
+def thumbs_read: $THUMBS_READ;
+"'
 def records:
   [$ENV | to_entries[] | select(.key | startswith("GA_SNAP_")) | {i: (.key[8:] | tonumber), v: .value}]
   | sort_by(.i) | map(.v) | join("") | split(".") | map(select(length > 0) | @base64d | fromjson);
 
-def team: .assoc == "OWNER" or .assoc == "MEMBER" or .assoc == "COLLABORATOR";
+def team: .assoc | team_association;
 def mark: if team | not then "outsider" elif .body | startswith("🤖") then "agent" else "team" end;
 def block($pad): split("\n") | map(if . == "" then "" else $pad + . end) | join("\n");
 def plural($one): if . == 1 then "1 \($one)" else "\(.) \($one | sub("y$"; "ie"))s" end;
@@ -161,11 +180,11 @@ def model:
   | [$records[] | select(.type == "comment") | .replies += ($more[.id] // [])] as $comments
   | ([($comments[] | ., .replies[] | select(mark == "agent") | .createdAt), ($board.editedAt // empty)]
       | max // $board.createdAt) as $lastRun
-  | def seen:
+  | def marked:
       . + {mark: mark}
       | .new = (.mark != "agent" and .createdAt > $lastRun)
       | .thumbs |= map(. + {mark: (if $perm[.login] then "team" else "outsider" end), new: (.at > $lastRun)});
-    [$comments[] | seen | .replies |= map(seen)
+    [$comments[] | marked | .replies |= map(marked)
       | . + (if .mark == "agent" then question else {} end)
       | if .n then . + status
         elif .mark == "agent" and (.body | startswith("🤖 🏁")) then . + {summary: true}
@@ -192,7 +211,7 @@ def needed:
   arg("AGREEMENTS")
   // ([.board.body // "" | body_parts["How to take part"] // "" | split("\n")[]
        | capture("^Agreements needed: (?<n>[0-9]+)$").n][0])
-  // "2" | tonumber;
+  // default_agreements | tonumber;
 
 def round:
   .round // (arg("ROUND")
@@ -241,17 +260,17 @@ def unhide_line: "unhide \(thread_label | @base64) \(ids_where(true))";
 def hide_lines:
   round as $now
   | .questions[], .others[]
-  | select(quiet and ([closing][0].round | . != null and $now - . >= 3))
+  | select(quiet and ([closing][0].round | . != null and $now - . >= hide_after_rounds))
   | "hide \(if .status == "settled" then "RESOLVED" else "OUTDATED" end) \(thread_label | @base64) \(ids_where(false))";
 def unhide_lines: .questions[], .others[] | select([closing][0] != null and (quiet | not)) | unhide_line;
 
-def stamp: (if .new then "NEW " else "" end) + "@\(.login) \(.mark) \(.createdAt)";
+def byline: (if .new then "NEW " else "" end) + "@\(.login) \(.mark) \(.createdAt)";
 def thumb_line($label):
   select((.thumbs | length) > 0)
   | $label + ": " + (.thumbs | map("@\(.login) \(.mark)" + (if .new then " NEW" else "" end)) | join(", "));
 def comment_note:
   if .c then " · C\(.c), " + (if .asked then "asked as Q\(.asked.n)" else "not yet asked as a question" end) else "" end;
-def reply_lines: "  - " + stamp + comment_note, (.body | block("      ")), thumb_line("      👍 on this reply");
+def reply_lines: "  - " + byline + comment_note, (.body | block("      ")), thumb_line("      👍 on this reply");
 def reported: .mark != "outsider" or .new or detail;
 def replies_lines:
   [.replies[] | select(reported)] | if length > 0 then "  replies:", (.[] | reply_lines) else "  replies: none" end;
@@ -270,7 +289,7 @@ def question_lines($needed):
    elif .status == "withdrawn" then "Q\(.n) \(withdrawn_text): \(.title)"
    else "Q\(.n) open: \(.title)", "  question:", (.text | block("      ")),
         "  recommended:", (.rec | block("      ")),
-        "  facts: \(facts | length) of 2" + (if (facts | length) >= 2 then ", the most a thread takes" else "" end),
+        "  facts: \(facts | length) of \(max_facts)" + (if (facts | length) >= max_facts then ", the most a thread takes" else "" end),
         "  teammates who took part: \(took_part | length) of \($needed) needed", (took_part[] | "      @\(.login): \(.how)")
    end),
   since_line, thumb_line("  👍 on the question"), replies_lines, tally
@@ -311,13 +330,13 @@ def read:
     "New since the last run: " + news,
     "🏁 summary: " + summary_state,
     (select(any(.questions[], .others[] | ., .replies[]; .thumbsMore))
-      | "Warning: a comment has more than 20 👍; only the first 20 were read."),
+      | "Warning: a comment has more than \(thumbs_read) 👍; only the first \(thumbs_read) were read."),
     "",
     (.questions[] | question_lines($needed)),
     (.summary // empty | "🏁 summary thread:", replies_lines),
     ([.others[] | select(reported or any(.replies[]; .new))] | select(length > 0)
       | "Other comments:",
-        (.[] | if brief then "  - " + stamp + comment_note
+        (.[] | if brief then "  - " + byline + comment_note
                else reply_lines, (.replies[] | select(reported) | reply_lines | "    " + .) end))
     end;
 
@@ -326,7 +345,7 @@ def refuse($text): "die 2 \($text | @base64)";
 def post($parent; $label; $body): "comment \($parent // "-") \($label | @base64) \($body | strip | @base64)";
 
 def how_to_take_part($needed; $round):
-  "Agreements needed: \($needed)\n\nRound \($round)\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled. A closed question is hidden on the page 3 rounds after it closed; a round is one run of the agent. Decisions so far still lists it, and a team reply or 👍 in its thread shows it again.";
+  "Agreements needed: \($needed)\n\nRound \($round)\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled. A closed question is hidden on the page \(hide_after_rounds) rounds after it closed; a round is one run of the agent. Decisions so far still lists it, and a team reply or 👍 in its thread shows it again.";
 
 def decision_line: "- **Q\(.n) \(.title)**: \(if .status == "withdrawn" then withdrawn_text else .decision end) ([thread](\(.url)))";
 def decisions: map(select(.status == "settled" or .status == "withdrawn") | decision_line) | join("\n");
@@ -361,7 +380,7 @@ def reply($thread; $where; $body):
   else post($thread.id; "reply in \($where)"; $body) end;
 
 def source_ticket:
-  [.board.body | split("\n")[0] | capture("Source ticket: (?<repo>[\\w.-]+/[\\w.-]+)?#(?<n>[0-9]+)")][0] as $found
+  (.board.body | split("\n")[0] | github_source) as $found
   | select($found != null) | {repo: ($found.repo // .board.repo), n: $found.n};
 
 def part($name; $none): arg($name) // "" | strip | or_else($none);
@@ -403,9 +422,9 @@ def plan:
             ((if $same then . else asked($number) end)
               | with_question($number; .origin = {login: $from.login, at: $from.createdAt, backs: arg("BACKS")}) | sync)
         end
-    elif $command == "fact" and ($q | facts | length) >= 2
+    elif $command == "fact" and ($q | facts | length) >= max_facts
       and (any($q.replies[]; .mark == "agent" and (.body | startswith("🤖 Fact: " + (arg("TEXT") | strip)))) | not) then
-      refuse("Q\($n) has 2 facts, the most a thread takes. When the team still does not agree, ask it again with reask: its facts go into the new question, and you give a fresh recommendation. Nothing was posted.")
+      refuse("Q\($n) has \(max_facts) facts, the most a thread takes. When the team still does not agree, ask it again with reask: its facts go into the new question, and you give a fresh recommendation. Nothing was posted.")
     elif $command == "fact" then
       if arg("RECOMMEND") then
         reply($q; "Q\($n)"; "🤖 Fact: \(arg("TEXT") | strip)\n\n➡️ Recommended now: \(arg("RECOMMEND"))"),
@@ -464,8 +483,8 @@ def plan:
       | (if any(.threads[]; .mark == "agent" and (.body | strip) == $reason)
          then say("Already on the board, not posted again: the reason.")
          else post(null; "the reason"; $reason) end),
-        "close outdated",
         (source_ticket | "issue \(.repo) \(.n) \("🤖 The board that grilled this ticket was abandoned: \(arg("ABANDON") | strip)\n\nBoard: \($m.board.url)" | @base64)"),
+        "close outdated",
         say("The board is abandoned: no question on it is open any more.")
     elif $command == "finish" then
       resolution as $resolution
@@ -473,7 +492,10 @@ def plan:
       | arg("WAYFINDER_URL") as $wayfinder
       | (arg("MAP_LINE") // "" | strip | gsub("\\s*\n\\s*"; " ")) as $gist
       | "- [\(arg("WAYFINDER_TITLE"))](\($wayfinder)): \($gist)" as $line
-      | if .summary == null then refuse("There is no 🏁 summary on this board yet: post it and let the team confirm before Finish.")
+      | (.questions | numbers("open")) as $open
+      | if ($open | length) > 0 then
+          refuse("Q\($open[0].n) is still open: finish waits until no question is open. Nothing was posted.")
+        elif .summary == null then refuse("There is no 🏁 summary on this board yet: post it and let the team confirm before Finish.")
         elif any(follow_ups[]; test("^[\\w./-]+: \\S") | not) then
           refuse("Write each --follow-up as \"<repo>: <ticket>\", like \"Alfie-iOS: build the menus from options\": the resolution lists a follow-up ticket with the repo it belongs to. Nothing was posted.")
         elif $wayfinder and $gist == "" then
@@ -515,11 +537,13 @@ def start:
   | "Grilling: \(arg("TITLE"))" as $title
   | (earlier | map(select(.state == "open"))[0]) as $open
   | (earlier | map(select(.state == "closed") | "\(.url), \(.closed)")) as $closed
-  | if arg("MODE") == "find-board" then ($r.discussions.nodes | map(select(.title == $title))[0].url) // empty
+  | (arg("KNOWN_BOARDS") // "" | split("\n")) as $known
+  | if arg("MODE") == "find-board" then
+      ($r.discussions.nodes | map(select(.title == $title and (.url | IN($known[]) | not)))[0].url) // empty
     elif $r.hasDiscussionsEnabled | not then
       refuse("Discussions is off for \($repo), so a board cannot start there. Nothing was created. Turn it on with:\n\n    gh api -X PATCH repos/\($repo) -F has_discussions=true\n\nThen start again. The script picks no other repo; only the driver names one, with --repo <name>.")
     elif $category == null then refuse("\($repo) has no General discussion category to hold the board.")
-    elif arg("MODE") == "check" then empty
+    elif arg("MODE") == "check" then $r.discussions.nodes[] | "known \(.url)"
     elif $open then
       refuse("\($ticket) has an open board already: \($open.url)\nNothing was created. The driver advances that board, or abandons it first with --abandon \"<reason>\".")
     elif arg("MODE") == "where" then
@@ -550,14 +574,14 @@ BOARDS_QUERY='query($owner:String!,$repo:String!,$endCursor:String){repository(o
   discussions(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
     url body closed stateReason comments(last:10){nodes{body authorAssociation}}}}}}'
 
-BOARDS_JQ='
+BOARDS_JQ="$SHARED_JQ"'
 def ticket:
   .body | split("\n")[0]
-  | ([capture("Source ticket: (?<repo>[\\w.-]+/[\\w.-]+)?#(?<n>[0-9]+)")][0] | select(. != null)
+  | (github_source | select(. != null)
       | "\(.repo // $ENV.GA_SEARCHED)#\(.n)" | ascii_downcase)
     // [capture("Source ticket: \\[?(?<key>[A-Z][A-Z0-9]+-[0-9]+)\\b").key][0];
 def abandoned:
-  [.comments.nodes[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+  [.comments.nodes[] | select(.authorAssociation | team_association)
     | .body | select(startswith("🤖 🚫 Abandoned: ")) | ltrimstr("🤖 🚫 Abandoned: ") | split("\n")[0]] | last;
 def closed_as:
   (.stateReason // "resolved" | ascii_downcase) as $reason
@@ -583,30 +607,44 @@ def rstrip: sub("\\s+$"; "");
   end'
 
 FOLDER_QUERY='query($owner:String!,$repo:String!,$expression:String!){repository(owner:$owner,name:$repo){
-  object(expression:$expression){... on Tree{entries{name object{...F ... on Tree{entries{name object{...F}}}}}}}}}
+  object(expression:$expression){... on Tree{entries{name type object{...F ... on Tree{entries{name type object{...F}}}}}}}}}
 fragment F on Blob{text}'
 
 FOLDER_JQ='
 def files($dir):
   .entries[]? | ($dir + .name) as $path
-  | if .object.entries then .object | files($path + "/") else "\($path | @base64) \(.object.text // "" | @base64)" end;
-.data.repository.object // {} | files("")'
+  | if .type != "tree" then "file \($path | @base64) \(.object.text // "" | @base64)"
+    elif .object.entries then .object | files($path + "/")
+    else "folder \($path | @base64)" end;
+.data.repository.object // {} | files($ENV.GA_FOLDER)'
+
+MAIN_FOLDER="main:.agents/skills/grill-async"
 
 folder_matches_main() {
-  local files path text
-  files=$(gh api graphql -f owner=Mindera -f repo=Alfie-Home -f expression="main:.agents/skills/grill-async" \
-    -f query="$FOLDER_QUERY" --jq "$FOLDER_JQ" 2>"$WORK/error" </dev/null) ||
-    die 1 "GitHub could not be reached to compare the skill folder with origin/main. Nothing was read or posted. $(cat "$WORK/error")
+  local inside="" pending="" listing kind path text
+  mkdir "$WORK/main"
+  while :; do
+    listing=$(GA_FOLDER="$inside" gh api graphql -f owner=Mindera -f repo=Alfie-Home \
+      -f expression="$MAIN_FOLDER${inside:+/${inside%/}}" -f query="$FOLDER_QUERY" --jq "$FOLDER_JQ" \
+      2>"$WORK/error" </dev/null) ||
+      die 1 "GitHub could not be reached to compare the skill folder with origin/main. Nothing was read or posted. $(cat "$WORK/error")
 See what is wrong with:
 
     gh auth status"
-  mkdir "$WORK/main"
-  while read -r path text; do
-    [ -n "$path" ] || continue
-    path=$WORK/main/$(decode "$path")
-    mkdir -p "$(dirname "$path")"
-    decode "$text" >"$path"
-  done <<<"$files"
+    while read -r kind path text; do
+      case $kind in
+        folder) pending+=$(decode "$path")/$'\n' ;;
+        file)
+          path=$WORK/main/$(decode "$path")
+          mkdir -p "$(dirname "$path")"
+          decode "$text" >"$path"
+          ;;
+      esac
+    done <<<"$listing"
+    [ -n "$pending" ] || break
+    inside=${pending%%$'\n'*}
+    pending=${pending#*$'\n'}
+  done
   diff -r -x .DS_Store "$WORK/main" "$SKILL_DIR" >/dev/null 2>&1
 }
 
@@ -639,6 +677,18 @@ read_failed() {
   die 1 "GitHub could not read ${NUMBER:+the board }$GA_REPO${NUMBER:+#$NUMBER}. $(cat "$WORK/error" 2>/dev/null)"
 }
 
+FAULT="@@FAULT@@"
+
+guarded() {
+  printf '%s try (%s) catch "%s \\(tostring | @base64)"' "$LIB_JQ" "$1" "$FAULT"
+}
+
+stop_on_fault() {
+  local fault
+  fault=$(grep "^$FAULT " <<<"$1") || return 0
+  die 1 "A fault in board.sh, not in GitHub, stopped $COMMAND: $(decode "${fault#"$FAULT "}"). Nothing more was sent. Report it with the command you ran."
+}
+
 fetch_page() {
   gh api graphql "$@" --jq "$PAGE_JQ" 2>"$WORK/error" </dev/null || read_failed
 }
@@ -653,7 +703,7 @@ snapshot() {
   : >"$SNAP"
   : >"$WORK/thumbs"
   while :; do
-    page=$(fetch_page -f owner="$OWNER" -f repo="$REPO" -F number="$NUMBER" ${cursor:+-f endCursor="$cursor"} -f query="$BOARD_QUERY")
+    page=$(fetch_page -f owner="$OWNER" -f repo="$REPO" -F number="$NUMBER" ${cursor:+-f endCursor="$cursor"} -f query="$BOARD_QUERY") || return 1
     keep_page "$page"
     pending+=$(sed -n 's/^more-replies //p' <<<"$page")$'\n'
     cursor=$(sed -n 's/^more-comments //p' <<<"$page")
@@ -661,7 +711,7 @@ snapshot() {
   done
   while read -r id cursor; do
     while [ -n "$cursor" ]; do
-      page=$(fetch_page -f id="$id" -f endCursor="$cursor" -f query="$REPLIES_QUERY")
+      page=$(fetch_page -f id="$id" -f endCursor="$cursor" -f query="$REPLIES_QUERY") || return 1
       keep_page "$page"
       cursor=$(sed -n 's/^more-replies [^ ]* //p' <<<"$page")
     done
@@ -678,20 +728,33 @@ snapshot() {
   done
 }
 
+snapshot_bytes() {
+  wc -c <"$SNAP" | tr -d ' '
+}
+
+too_long_to_carry() {
+  die 1 "The board $GA_REPO#$NUMBER holds more text than this machine lets board.sh hand to gh: $(snapshot_bytes) bytes were read, and \`getconf ARG_MAX\`, $(getconf ARG_MAX) here, caps a command with its environment. GitHub answered fine. Nothing was posted by this step."
+}
+
 # gh's jq reads only a GitHub answer, so the snapshot travels in the environment, cut to fit its limits.
 derive() {
-  local data chunks=() i=0
+  local data chunks=() i=0 status=0 derived
+  [ $(($(snapshot_bytes) + $(env | wc -c) + ${#LIB_JQ} * 2)) -lt "$(getconf ARG_MAX)" ] || too_long_to_carry
   data=$(tr '\n' '.' <"$SNAP")
   while [ -n "$data" ]; do
-    chunks+=("GA_SNAP_$i=${data:0:100000}")
-    data=${data:100000}
+    chunks+=("GA_SNAP_$i=${data:0:$ENV_CHUNK}")
+    data=${data:$ENV_CHUNK}
     i=$((i + 1))
   done
-  env "${chunks[@]}" GA_MODE="$1" gh api graphql -f query='query{viewer{login}}' \
-    --jq "$LIB_JQ"' model | arg("MODE") as $mode
+  derived=$(env ${chunks[@]+"${chunks[@]}"} GA_MODE="$1" gh api graphql -f query='query{viewer{login}}' \
+    --jq "$(guarded 'model | arg("MODE") as $mode
       | if $mode == "read" then read elif $mode == "find" then find
-        elif $mode == "source" then source_ticket | "\(.repo) \(.n)" else plan end' \
-    2>"$WORK/error" </dev/null || read_failed
+        elif $mode == "source" then source_ticket | "\(.repo) \(.n)" else plan end')" \
+    2>"$WORK/error" </dev/null) || status=$?
+  [ $status -ne 126 ] || too_long_to_carry
+  [ $status -eq 0 ] || read_failed
+  stop_on_fault "$derived"
+  [ -z "$derived" ] || printf '%s\n' "$derived"
 }
 
 decode() {
@@ -705,27 +768,43 @@ to_file() {
   printf %s "${text//@@NEW_URL@@/$NEW_URL}" >"$WORK/body"
 }
 
-would() {
+dry_run() {
+  [ -n "$DRY_RUN" ] || return 1
   printf -- '--- would %s ---\n' "$1"
-  cat "$WORK/body"
-  printf '\n\n'
+  if [ -n "${2:-}" ]; then
+    cat "$WORK/body"
+    echo
+  fi
+  echo
 }
 
 on_board() {
-  snapshot
+  local SNAP="$WORK/recheck"
+  snapshot || return 1
   GA_FIND="$1" GA_FIND_BODY="$(cat "$WORK/body")" derive find
 }
 
-unconfirmed() {
-  die 1 "GitHub answered with an error. Checked $1: not posted. $2 Nothing was posted twice and nothing more was sent; run the command again."
+github_said() {
+  echo "GitHub said: $(tr '\n' ' ' <"$WORK/reason")"
+}
+
+# send <where> <what is owed> <check> <the write...>: the check prints something when the write is on GitHub.
+send() {
+  local where=$1 owed=$2 check=$3
+  shift 3
+  ANSWER=$("$@" 2>"$WORK/reason" </dev/null) && return 0
+  ANSWER=$($check) ||
+    die 1 "GitHub answered with an error, and $where could not be read to check: it is not known whether this was posted. Run the command again: it posts nothing twice. $(github_said)"
+  [ -n "$ANSWER" ] ||
+    die 1 "GitHub answered with an error. Checked $where: not posted. $owed Nothing was posted twice and nothing more was sent; run the command again. $(github_said)"
+  echo "GitHub answered with an error. Checked $where: posted. $(github_said)"
 }
 
 post_comment() {
-  local parent=$1 label url
+  local parent=$1 label
   label=$(decode "$2")
   to_file "$3"
-  if [ -n "$DRY_RUN" ]; then
-    would "post $label"
+  if dry_run "post $label" with-body; then
     [ "$parent" != - ] || NEW_URL="<link to the new comment>"
     return 0
   fi
@@ -736,38 +815,28 @@ post_comment() {
     mutation='mutation($discussionId:ID!,$replyToId:ID!,$body:String!){
       addDiscussionComment(input:{discussionId:$discussionId,replyToId:$replyToId,body:$body}){comment{url}}}'
   fi
-  url=$(gh api graphql -f discussionId="$BOARD_ID" ${reply[@]+"${reply[@]}"} -F body=@"$WORK/body" -f query="$mutation" \
-    --jq '.data.addDiscussionComment.comment.url' 2>/dev/null </dev/null) || url=""
-  if [ -z "$url" ]; then
-    url=$(on_board "$parent")
-    [ -n "$url" ] || unconfirmed "the board" "Missing: $label."
-    echo "GitHub answered with an error. Checked the board: posted."
-  fi
-  echo "Posted $label: $url"
-  [ "$parent" != - ] || NEW_URL=$url
+  send "the board" "Missing: $label." "on_board $parent" \
+    gh api graphql -f discussionId="$BOARD_ID" ${reply[@]+"${reply[@]}"} -F body=@"$WORK/body" -f query="$mutation" \
+    --jq '.data.addDiscussionComment.comment.url'
+  echo "Posted $label: $ANSWER"
+  [ "$parent" != - ] || NEW_URL=$ANSWER
 }
 
 rewrite_body() {
   to_file "$1"
-  if [ -n "$DRY_RUN" ]; then
-    would "rewrite the board body"
-    return 0
-  fi
-  gh api graphql -f discussionId="$BOARD_ID" -F body=@"$WORK/body" -f query='mutation($discussionId:ID!,$body:String!){
-    updateDiscussion(input:{discussionId:$discussionId,body:$body}){discussion{id}}}' >/dev/null 2>&1 </dev/null ||
-    [ -n "$(on_board body)" ] || unconfirmed "the board" "Missing: the rewritten board body."
+  dry_run "rewrite the board body" with-body && return 0
+  send "the board" "Missing: the rewritten board body." "on_board body" \
+    gh api graphql -f discussionId="$BOARD_ID" -F body=@"$WORK/body" -f query='mutation($discussionId:ID!,$body:String!){
+      updateDiscussion(input:{discussionId:$discussionId,body:$body}){discussion{id}}}'
   echo "Board body rewritten."
 }
 
 close_board() {
   local reason=${1:-resolved}
-  if [ -n "$DRY_RUN" ]; then
-    echo "--- would close the board as $reason ---"
-    return 0
-  fi
-  gh api graphql -f discussionId="$BOARD_ID" -f query='mutation($discussionId:ID!){
-    closeDiscussion(input:{discussionId:$discussionId,reason:'"$(tr a-z A-Z <<<"$reason")"'}){discussion{closed}}}' >/dev/null 2>&1 </dev/null ||
-    [ -n "$(on_board closed)" ] || unconfirmed "the board" "The board is still open."
+  dry_run "close the board as $reason" && return 0
+  send "the board" "The board is still open." "on_board closed" \
+    gh api graphql -f discussionId="$BOARD_ID" -f query='mutation($discussionId:ID!){
+      closeDiscussion(input:{discussionId:$discussionId,reason:'"$(tr a-z A-Z <<<"$reason")"'}){discussion{closed}}}'
   echo "Board closed as $reason."
 }
 
@@ -775,8 +844,8 @@ each_comment() {
   local doing=$1 ids=$2 mutation=$3 id
   shift 3
   for id in ${ids//,/ }; do
-    gh api graphql -f subjectId="$id" "$@" -f query="$mutation" >/dev/null 2>&1 </dev/null ||
-      die 1 "GitHub answered with an error while $doing. Nothing was posted twice; run the command again: it takes up where this one stopped."
+    gh api graphql -f subjectId="$id" "$@" -f query="$mutation" >/dev/null 2>"$WORK/reason" </dev/null ||
+      die 1 "GitHub answered with an error while $doing. Nothing was posted twice; run the command again: it takes up where this one stopped. $(github_said)"
   done
 }
 
@@ -784,10 +853,7 @@ hide_thread() {
   local reason label
   reason=$(tr A-Z a-z <<<"$1")
   label=$(decode "$2")
-  if [ -n "$DRY_RUN" ]; then
-    printf -- '--- would hide %s as %s ---\n\n' "$label" "$reason"
-    return 0
-  fi
+  dry_run "hide $label as $reason" && return 0
   each_comment "hiding $label" "$3" 'mutation($subjectId:ID!,$classifier:ReportedContentClassifiers!){
     minimizeComment(input:{subjectId:$subjectId,classifier:$classifier}){minimizedComment{isMinimized}}}' -f classifier="$1"
   echo "Hidden as $reason: $label."
@@ -796,40 +862,33 @@ hide_thread() {
 unhide_thread() {
   local label
   label=$(decode "$1")
-  if [ -n "$DRY_RUN" ]; then
-    printf -- '--- would show %s again ---\n\n' "$label"
-    return 0
-  fi
+  dry_run "show $label again" && return 0
   each_comment "showing $label again" "$2" 'mutation($subjectId:ID!){
     unminimizeComment(input:{subjectId:$subjectId}){unminimizedComment{isMinimized}}}'
   echo "Shown again: $label."
 }
 
 on_ticket() {
-  GA_FIND_BODY="$(cat "$WORK/body")" gh api "repos/$1/issues/$2/comments" --paginate --jq '
+  local urls
+  urls=$(GA_FIND_BODY="$(cat "$WORK/body")" gh api "repos/$1/issues/$2/comments" --paginate --jq '
     def strip: sub("^\\s+"; "") | sub("\\s+$"; "");
-    .[] | select((.body | strip) == ($ENV.GA_FIND_BODY | strip)) | .html_url' 2>/dev/null </dev/null | head -1 || true
+    .[] | select((.body | strip) == ($ENV.GA_FIND_BODY | strip)) | .html_url' 2>"$WORK/error" </dev/null) || return 1
+  sed -n 1p <<<"$urls"
 }
 
 comment_on_ticket() {
   local repo=$1 number=$2 url
   to_file "$3"
-  if [ -n "$DRY_RUN" ]; then
-    would "comment on $repo#$number"
-    return 0
-  fi
-  url=$(on_ticket "$repo" "$number")
+  dry_run "comment on $repo#$number" with-body && return 0
+  url=$(on_ticket "$repo" "$number") ||
+    die 1 "GitHub could not list the comments of $repo#$number, so the comment for it was not sent: it may be there already. Nothing was posted twice; run the command again. $(cat "$WORK/error")"
   if [ -n "$url" ]; then
     echo "Already on $repo#$number, not posted again: $url"
     return 0
   fi
-  url=$(gh api "repos/$repo/issues/$number/comments" -F body=@"$WORK/body" --jq .html_url 2>/dev/null </dev/null) || url=""
-  if [ -z "$url" ]; then
-    url=$(on_ticket "$repo" "$number")
-    [ -n "$url" ] || unconfirmed "$repo#$number" "Missing: the comment on the ticket."
-    echo "GitHub answered with an error. Checked $repo#$number: posted."
-  fi
-  echo "Commented on $repo#$number: $url"
+  send "$repo#$number" "Missing: the comment on the ticket." "on_ticket $repo $number" \
+    gh api "repos/$repo/issues/$number/comments" -F body=@"$WORK/body" --jq .html_url
+  echo "Commented on $repo#$number: $ANSWER"
 }
 
 wayfinder_ticket() {
@@ -852,56 +911,61 @@ wayfinder_ticket() {
   [ -z "$GA_MAP" ] || export GA_MAP
 }
 
+ticket_closed() {
+  local state
+  state=$(gh api "repos/$1/issues/$2" --jq .state 2>"$WORK/error" </dev/null) || return 1
+  [ "$state" != closed ] || echo closed
+}
+
 close_ticket() {
   local ticket="$1#$2"
-  if [ -n "$DRY_RUN" ]; then
-    printf -- '--- would close %s ---\n\n' "$ticket"
-    return 0
-  fi
-  if [ "$(ticket_state "$1" "$2")" = closed ]; then
+  dry_run "close $ticket" && return 0
+  if [ "$(ticket_closed "$1" "$2")" = closed ]; then
     echo "Already closed, left as it is: $ticket"
     return 0
   fi
-  gh api -X PATCH "repos/$1/issues/$2" -f state=closed -f state_reason=completed >/dev/null 2>&1 </dev/null ||
-    [ "$(ticket_state "$1" "$2")" = closed ] || unconfirmed "$ticket" "The ticket is still open."
+  send "$ticket" "The ticket is still open." "ticket_closed $1 $2" \
+    gh api -X PATCH "repos/$1/issues/$2" -f state=closed -f state_reason=completed
   echo "Closed $ticket."
 }
 
-ticket_state() {
-  gh api "repos/$1/issues/$2" --jq .state 2>/dev/null </dev/null || true
+with_the_line() {
+  GA_LINE="$(cat "$WORK/body")" gh api "repos/$1/issues/$2" --jq "$MAP_JQ" 2>"$WORK/error" </dev/null
 }
 
-with_the_line() {
-  GA_LINE="$(cat "$WORK/body")" gh api "repos/$1/issues/$2" --jq "$MAP_JQ" 2>/dev/null </dev/null
+line_on_map() {
+  local missing
+  missing=$(with_the_line "$1" "$2") || return 1
+  [ -n "$missing" ] || echo there
 }
 
 add_to_map() {
   local map="$1#$2" owed="Missing: the ticket's line under Decisions so far."
   to_file "$3"
-  if [ -n "$DRY_RUN" ]; then
-    would "add to Decisions so far of the map $map"
-    return 0
-  fi
-  with_the_line "$1" "$2" >"$WORK/map" || unconfirmed "the map $map" "$owed"
+  dry_run "add to Decisions so far of the map $map" with-body && return 0
+  with_the_line "$1" "$2" >"$WORK/map" ||
+    die 1 "GitHub could not read the map $map, so nothing was added to it. $owed Nothing was posted twice; run the command again. $(cat "$WORK/error")"
   if [ ! -s "$WORK/map" ]; then
     echo "Already on the map $map, not added again."
     return 0
   fi
-  gh api -X PATCH "repos/$1/issues/$2" -F body=@"$WORK/map" >/dev/null 2>&1 </dev/null ||
-    { with_the_line "$1" "$2" >"$WORK/check" && [ ! -s "$WORK/check" ]; } || unconfirmed "the map $map" "$owed"
+  send "the map $map" "$owed" "line_on_map $1 $2" gh api -X PATCH "repos/$1/issues/$2" -F body=@"$WORK/map"
   echo "Added to Decisions so far of the map $map."
 }
 
 repo_query() {
-  GA_MODE="$1" gh api graphql -f owner="$OWNER" -f repo="$REPO" -f query="$REPO_QUERY" --jq "$LIB_JQ start" \
-    2>"$WORK/error" </dev/null || read_failed
+  local found
+  found=$(GA_MODE="$1" gh api graphql -f owner="$OWNER" -f repo="$REPO" -f query="$REPO_QUERY" --jq "$(guarded start)" \
+    2>"$WORK/error" </dev/null) || read_failed
+  stop_on_fault "$found"
+  [ -z "$found" ] || printf '%s\n' "$found"
 }
 
 same_ticket_boards() {
   local repo
   for repo in Mindera/Alfie-Home Mindera/Alfie-iOS Mindera/Alfie-Android "$GA_REPO"; do
     echo "$repo"
-  done | awk '!seen[tolower($0)]++' | while read -r repo; do
+  done | awk '!listed[tolower($0)]++' | while read -r repo; do
     GA_SEARCHED="$repo" gh api graphql --paginate -f owner="${repo%/*}" -f repo="${repo#*/}" -f query="$BOARDS_QUERY" \
       --jq "$BOARDS_JQ" 2>"$WORK/error" </dev/null ||
       die 1 "GitHub could not list the discussions of $repo to look for a board of the same ticket. Nothing was created. $(cat "$WORK/error")"
@@ -930,24 +994,25 @@ host_and_source() {
 }
 
 create_board() {
-  local title url
+  local title
   title=$(decode "$3")
   to_file "$4"
-  if [ -n "$DRY_RUN" ]; then
-    would "create the board \"$title\" in $GA_REPO"
+  if dry_run "create the board \"$title\" in $GA_REPO" with-body; then
     NEW_URL="<link to the new board>"
     return 0
   fi
-  url=$(gh api graphql -f repositoryId="$1" -f categoryId="$2" -f title="$title" -F body=@"$WORK/body" -f query='
-    mutation($repositoryId:ID!,$categoryId:ID!,$title:String!,$body:String!){
-      createDiscussion(input:{repositoryId:$repositoryId,categoryId:$categoryId,title:$title,body:$body}){discussion{url}}}' \
-    --jq '.data.createDiscussion.discussion.url' 2>/dev/null </dev/null) || url=""
-  if [ -z "$url" ]; then
-    url=$(repo_query find-board)
-    [ -n "$url" ] || unconfirmed "GitHub" "Missing: the board."
-    echo "GitHub answered with an error. Checked GitHub: posted."
-  fi
-  NEW_URL=$url
+  send GitHub "Missing: the board." "repo_query find-board" \
+    gh api graphql -f repositoryId="$1" -f categoryId="$2" -f title="$title" -F body=@"$WORK/body" -f query='
+      mutation($repositoryId:ID!,$categoryId:ID!,$title:String!,$body:String!){
+        createDiscussion(input:{repositoryId:$repositoryId,categoryId:$categoryId,title:$title,body:$body}){discussion{url}}}' \
+    --jq '.data.createDiscussion.discussion.url'
+  NEW_URL=$ANSWER
+}
+
+say() {
+  local text
+  text=$(decode "$1")
+  echo "${text//@@NEW_URL@@/$NEW_URL}"
 }
 
 stop_when_refused() {
@@ -958,27 +1023,25 @@ stop_when_refused() {
   fi
 }
 
+# Each plan line is a verb and its arguments: ids, repo names and base64 text, none with a space.
 run() {
-  local plan=$1 verb a b c d text
+  local plan=$1 verb arguments
   stop_when_refused "$plan"
   [ -z "$DRY_RUN" ] || printf 'Dry run: nothing is sent.\n\n'
-  while read -r verb a b c d; do
+  while read -r verb arguments; do
     case $verb in
-      board) BOARD_ID=$a ;;
-      round) export GA_ROUND=$a ;;
-      hide) hide_thread "$a" "$b" "$c" ;;
-      unhide) unhide_thread "$a" "$b" ;;
-      say)
-        text=$(decode "$a")
-        echo "${text//@@NEW_URL@@/$NEW_URL}"
-        ;;
-      comment) post_comment "$a" "$b" "$c" ;;
-      body) rewrite_body "$a" ;;
-      close) close_board "$a" ;;
-      issue) comment_on_ticket "$a" "$b" "$c" ;;
-      create) create_board "$a" "$b" "$c" "$d" ;;
-      close-ticket) close_ticket "$a" "$b" ;;
-      map) add_to_map "$a" "$b" "$c" ;;
+      board) BOARD_ID=$arguments ;;
+      round) export GA_ROUND=$arguments ;;
+      hide) hide_thread $arguments ;;
+      unhide) unhide_thread $arguments ;;
+      say) say $arguments ;;
+      comment) post_comment $arguments ;;
+      body) rewrite_body $arguments ;;
+      close) close_board $arguments ;;
+      issue) comment_on_ticket $arguments ;;
+      create) create_board $arguments ;;
+      close-ticket) close_ticket $arguments ;;
+      map) add_to_map $arguments ;;
     esac
   done <<<"$plan"
 }
@@ -1002,7 +1065,20 @@ options_of() {
   esac
 }
 
-need() {
+is_option() {
+  [[ " $(options_of "$COMMAND") " == *" $1 "* ]]
+}
+
+reads_as_plain_text() {
+  ! is_option "$1" || return 1
+  case $COMMAND in
+    read) return 0 ;;
+    fact | propose | settle) [ ${#POSITIONAL[@]} -eq 2 ] ;;
+    *) return 1 ;;
+  esac
+}
+
+require_options() {
   local option name
   for option in "$@"; do
     name=GA_$(tr 'a-z-' 'A-Z_' <<<"${option#--}")
@@ -1031,25 +1107,21 @@ while [ $# -gt 0 ]; do
     --*)
       if [ "$COMMAND" = read ] && [ "$1" = --all ]; then
         export GA_ALL=1
-        shift
-        continue
-      fi
-      if [ "$COMMAND" = read ] && [[ " $(options_of read) " != *" $1 "* ]]; then
+      elif reads_as_plain_text "$1"; then
         POSITIONAL+=("$1")
-        shift
-        continue
-      fi
-      [[ " $(options_of "$COMMAND") " == *" $1 "* ]] || die 2 "${COMMAND:-board.sh} takes no $1. See board.sh --help."
-      if [ "$1" = --abandon ] && [[ ! ${2:-} =~ ^[[:space:]]*[^-[:space:]] ]]; then
-        die 2 "--abandon needs its reason, as --abandon \"<reason>\". Nothing was read or posted."
-      fi
-      [ $# -ge 2 ] || die 2 "$1 needs a value."
-      if [ "$1" = --follow-up ]; then
-        GA_FOLLOW_UPS+=$(text_value "$2")$'\x1e'
       else
-        export "GA_$(tr 'a-z-' 'A-Z_' <<<"${1#--}")=$(text_value "$2")"
+        is_option "$1" || die 2 "${COMMAND:-board.sh} takes no $1. See board.sh --help."
+        if [ "$1" = --abandon ] && [[ ! ${2:-} =~ ^[[:space:]]*[^-[:space:]] ]]; then
+          die 2 "--abandon needs its reason, as --abandon \"<reason>\". Nothing was read or posted."
+        fi
+        [ $# -ge 2 ] || die 2 "$1 needs a value."
+        if [ "$1" = --follow-up ]; then
+          GA_FOLLOW_UPS+=$(text_value "$2")$'\x1e'
+        else
+          export "GA_$(tr 'a-z-' 'A-Z_' <<<"${1#--}")=$(text_value "$2")"
+        fi
+        shift
       fi
-      shift
       ;;
     *) if [ -z "$COMMAND" ]; then COMMAND=$1; else POSITIONAL+=("$1"); fi ;;
   esac
@@ -1060,6 +1132,13 @@ export GA_FOLLOW_UPS
 SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [ "$GIVEN_STAMP" = "$STAMP" ] ||
   die 2 "Load the skill again: this command did not carry the current version stamp of /grill-async. Read $SKILL_DIR/SKILL.md in full, follow it, and pass the stamp it names as --stamp. Nothing was read or posted."
+case $COMMAND in
+  read | where | start | ask | fact | propose | settle | reask | reopen | withdraw | summary | context | close | finish) ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac
 DETAIL=""
 if [ "$COMMAND" = read ]; then
   if [ ${#POSITIONAL[@]} -eq 2 ] && [ -z "${GA_ALL:-}" ] && [[ ${POSITIONAL[1]} =~ ^[Qq]([0-9]+)$ ]]; then
@@ -1072,31 +1151,27 @@ if [ "$COMMAND" = read ]; then
   [ -z "$DETAIL" ] || [ -z "${GA_AGREEMENTS:-}${GA_ABANDON:-}" ] ||
     die 2 "read --all and read Q<n> only print a board: they take no --agreements and no --abandon. Nothing was read or posted."
 fi
-stop_when_stale
 [[ ${GA_AGREEMENTS-1} =~ ^[1-9][0-9]*$ ]] || die 2 "--agreements takes a whole number from 1 up."
+stop_when_stale
 
-case $COMMAND in
-  read | ask | fact | propose | settle | reask | reopen | withdraw | summary | context | close | finish) ;;
-  start | where)
-    [ ${#POSITIONAL[@]} -eq 0 ] ||
-      die 2 "$COMMAND takes no host repo: the board goes where --source says, or where the driver said with --repo <name>."
-    [ "$COMMAND" = where ] || need --title --topic --context
-    host_and_source
-    stop_when_refused "$(repo_query check)"
-    if [ -n "$GA_TICKET" ]; then
-      GA_EARLIER=$(same_ticket_boards)
-      export GA_EARLIER
-    fi
-    PLAN=$(repo_query "$COMMAND")
-    if [ "$COMMAND" = where ]; then DRY_RUN=""; fi
-    run "$PLAN"
-    exit 0
-    ;;
-  *)
-    usage >&2
-    exit 2
-    ;;
-esac
+if [ "$COMMAND" = start ] || [ "$COMMAND" = where ]; then
+  [ ${#POSITIONAL[@]} -eq 0 ] ||
+    die 2 "$COMMAND takes no host repo: the board goes where --source says, or where the driver said with --repo <name>."
+  [ "$COMMAND" = where ] || require_options --title --topic --context
+  host_and_source
+  CHECK=$(repo_query check)
+  stop_when_refused "$CHECK"
+  GA_KNOWN_BOARDS=$(sed -n 's/^known //p' <<<"$CHECK")
+  export GA_KNOWN_BOARDS
+  if [ -n "$GA_TICKET" ]; then
+    GA_EARLIER=$(same_ticket_boards)
+    export GA_EARLIER
+  fi
+  PLAN=$(repo_query "$COMMAND")
+  if [ "$COMMAND" = where ]; then DRY_RUN=""; fi
+  run "$PLAN"
+  exit 0
+fi
 
 parse_board "${POSITIONAL[0]:-}"
 expected=1
@@ -1116,14 +1191,14 @@ if [ $expected -eq 3 ]; then
 fi
 case $COMMAND in
   ask)
-    need --title --body --recommend
+    require_options --title --body --recommend
     [ -z "${GA_BACKS:-}" ] || [ -n "${GA_FROM:-}" ] || die 2 "--backs goes with --from: it is the answer a team comment states."
     if [ -n "${GA_FROM:-}" ]; then
       [[ $GA_FROM =~ ^[Cc]([0-9]+)$ ]] || die 2 "Name the team comment as read prints it, like C1."
       export GA_FROM=${BASH_REMATCH[1]}
     fi
     ;;
-  reask) need --title --body --recommend ;;
+  reask) require_options --title --body --recommend ;;
 esac
 
 snapshot with-permissions

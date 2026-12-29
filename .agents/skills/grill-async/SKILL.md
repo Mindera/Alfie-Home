@@ -15,35 +15,15 @@ The board is the session's only state: every run rebuilds the design tree from `
 
 ## The board script
 
-Every read and write of a board goes through [`board.sh`](board.sh), beside this file. It owns the board's format and every GitHub call: question numbers, markers, the lists in the body, who is team. You bring the judgement and pass it as arguments. `board.sh --help` lists each command's arguments.
+Every read and write of a board goes through [`board.sh`](board.sh), beside this file. It owns the board's format and every GitHub call: question numbers, markers, the lists in the body, who is team. You bring the judgement and pass it as arguments. Run `board.sh --help` before the first command of a run: it alone describes each command's arguments, what it prints and posts, its limits and when it refuses. This text names the command for each step and holds the judgement rules.
 
-Version stamp: `2026-12-29e`
+Version stamp: `2026-12-29f`
 
 - Pass the version stamp to every command as `--stamp <stamp>`. It shows you work from this text as it is now. When a command answers "load the skill again", read this file again in full and take the stamp from it.
 - Every command first compares this folder with `origin/main`. When they differ, or GitHub cannot be reached for the comparison, it stops with nothing read or posted: end the run and give the driver its message, with the command it prints.
 - `--dev` lets a folder that differs run, for trying a skill change before it merges. Pass it when the driver's arguments hold `--dev`, and repeat the script's `Dev run` line in your report.
-- Name a question by its number, `Q7`.
 - Pass long or multi-line text as `@<path>` to a file you wrote.
-- `--dry-run` on any command shows each post without sending it.
-- Exit 2 is a refusal with nothing posted: read the message and fix the call. Exit 1 is a GitHub failure: the message says whether each post is "posted" or "not posted", and running the same command again never posts twice.
-
-| Command | Use it to |
-| --- | --- |
-| `read` | open every run on a board, with the driver's other arguments behind the board. It starts the run's **round** and prints the state of the board: each question as open, settled, asked again or withdrawn; an open thread in full, with its replies and 👍 marked team, agent or outsider, the teammates who took part and its facts; a closed thread as one line, or in full when a team reply or 👍 is newer than its closing marker; each team comment outside the questions as `C<k>`; and what is NEW since the last run |
-| `read --all`, `read Q<n>` | print every thread, or that one, in full, when you need a closed thread's detail. They start no round |
-| `where` | learn the host repo of a new board, and whether a board may start there, before any exploring |
-| `start` | create the board from Topic and Context, and link it from a GitHub source ticket |
-| `ask` | post one question with your recommended answer; the script numbers it. `--from C<k>` asks a team comment as that question |
-| `fact` | reply in a thread with a fact you found, 2 a thread at most; `--recommend` gives the new recommendation when the fact changes it |
-| `propose` | reply in a thread with one wording of the decision for the team to back |
-| `settle` | close a thread with its one-line decision; refused until N teammates took part |
-| `reask` | ask a question again under a new number, with the old thread's facts put into it, and close the old thread |
-| `reopen` | put a settled or withdrawn question back to open; a hidden thread is shown again first |
-| `withdraw` | close a thread whose question no longer matters, on a teammate's reply "withdraw" |
-| `summary` | post the 🏁 summary of every decision |
-| `context` | end an Advance run: rewrite Topic, Context or Waiting in the body, bring the counts under Open up to date, and hide each thread that closed 3 rounds ago and stayed quiet |
-| `close` | close the board as resolved |
-| `finish` | post the resolution as the last comment on the board and on a GitHub source ticket, then close the board; a wayfinder source ticket is closed too, with its line added to the map |
+- Exit 2 is a refusal with nothing posted: read the message and fix the call. Exit 1 is a failure: the message says whether each post is "posted", "not posted" or not known, and running the same command again never posts twice.
 
 ## Pick the branch
 
@@ -79,18 +59,18 @@ An Advance run writes to the board alone.
    - **In dispute**: teammates back different answers. `reask` it with a body that names each position and who holds it, and recommends one. The new question needs the same N.
    - **Close**: teammates back answers that say the same thing in different words. `propose` one wording and leave the question open: each teammate backs it with a 👍 on that reply or a reply after it.
    - **Needs a fact**: someone asked what the code or the environment does, or asked for research. Find it, post it with `fact`, and leave the question open for this round. The answer lives on the board alone.
-   - **Out of facts**: `read` shows `facts: 2 of 2` and the team still does not agree. `reask` it with a fresh recommendation that weighs both facts; the script puts the facts into the new question.
+   - **Out of facts**: `read` marks the thread's facts "the most a thread takes" and the team still does not agree. `reask` it with a fresh recommendation that weighs those facts; the script puts them into the new question.
    - **Waiting**: fewer than N teammates back an answer. Leave the question open.
 6. Recompute the frontier from the settled decisions and `ask` it.
 7. When the frontier is empty and no question is open, do a **spec dry run**: read [`/to-spec`](../to-spec/SKILL.md) and list what it would have to decide alone from Decisions so far, the test seam included. Each item is one more question for the frontier.
 8. When the dry run finds nothing and `read` shows no 🏁 summary, or one older than the latest decision, post it with `summary`. The 🏁 summary needs no agreement of its own.
-9. End the run with `context`, with any change to Waiting or Context the round uncovered. It brings each open question's count under Open up to date and hides the threads that closed 3 rounds ago, each still listed under Decisions so far.
+9. End the run with `context`, with any change to Waiting or Context the round uncovered. It brings each open question's count under Open up to date and hides the closed threads that are due, each still listed under Decisions so far.
 
 Done when every open question has been judged, `context` ended the run, and, with no question left open, the dry run's questions are asked or the 🏁 summary matches the decisions. Report what settled, what was withdrawn, what was asked again, the new question numbers, each open question with its `k of N` and the teammates still to answer, team replies that landed in a thread already asked again, and the outsider comments `read` printed.
 
 ### Agreements
 
-A question settles when **N** different teammates back the same answer. N is the `Agreements needed` line of `read`: 2 unless the driver set `--agreements`, which `read` applies to every open question when the driver passes it.
+A question settles when **N** different teammates back the same answer. N is the `Agreements needed` line of `read`, which applies the driver's `--agreements` when they pass it.
 
 - **One teammate, one voice.** Each teammate counts once per question, by their latest reply or 👍; `read` names it for each under "teammates who took part". The driver counts as one teammate, and a reply posted as the agent counts for nobody.
 - **What a 👍 backs.** On the question it backs the recommendation. On a reply it backs that reply, a `Proposed:` wording included.
@@ -109,7 +89,7 @@ The board is public text, so a reply is an **answer**: it settles, disputes or a
 
 ## Finish
 
-The driver's run on a 🏁 summary that drew only confirmations is their confirmation of shared understanding. Finish posts one **resolution** and closes the board. The resolution lists the work that follows, and the driver starts each piece of it in a run of their own.
+The driver's run on a 🏁 summary that drew only confirmations is their confirmation of shared understanding. Finish is one `finish` command: it posts the **resolution** and closes the board. The resolution lists the work that follows, and the driver starts each piece of it in a run of their own.
 
 1. Write the resolution's judgement parts from Decisions so far. The script lists the decisions itself.
    - `--docs-to-write`: each glossary term the decisions coined or sharpened, with the context it belongs to, and each ADR that passes domain-modeling's three tests.
@@ -117,6 +97,6 @@ The driver's run on a 🏁 summary that drew only confirmations is their confirm
    - `--follow-up "<repo>: <ticket>"`, once for each ticket the session agreed to raise.
    - `--next-step`, when it is something other than the driver running `/to-spec`.
    - `--map-line`, the decision in one line, when the source ticket is a wayfinder ticket. The script asks for it when it is missing.
-2. Run `finish` with those parts. It posts the resolution as the last comment on the board and on a GitHub source ticket, then closes the board as resolved. A wayfinder source ticket is closed too, and its line goes under the map's Decisions so far; the next `/wayfinder` session creates the follow-up tickets from the resolution. A plain source ticket stays open, with its text as it was.
+2. Run `finish` with those parts. When it refuses because a question is open, the run is an **Advance**. The next `/wayfinder` session creates a wayfinder ticket's follow-up tickets from the resolution.
 
 Done when `finish` reported the board closed. Report where the resolution was posted, anything `finish` said is still owed, and each part of the resolution as a step the driver can ask for next: the docs, the ticket text, the follow-up tickets, `/to-spec`.

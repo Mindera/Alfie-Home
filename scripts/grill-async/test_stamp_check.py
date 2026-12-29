@@ -5,8 +5,9 @@ import sys
 import tempfile
 import unittest
 
+from check_stamp import SKILL
+
 CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check_stamp.py")
-SKILL = ".agents/skills/grill-async"
 
 
 class PullRequest(unittest.TestCase):

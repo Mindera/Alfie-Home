@@ -1,8 +1,10 @@
 import os
-import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
+from check_stamp import SKILL, stamp
 from github_stand_in import HOME, ISSUE_COMMENT, NEW_BOARD, NOW, SKILL_DIR, GitHub, thumbs
 
 SCRIPT = os.path.join(SKILL_DIR, "board.sh")
@@ -12,10 +14,13 @@ EARLIER = "2026-12-01T00:00:00Z"
 
 def stamp_in_the_skill_text():
     with open(os.path.join(SKILL_DIR, "SKILL.md")) as skill:
-        return re.search(r"^Version stamp: `(.+)`", skill.read(), re.MULTILINE).group(1)
+        return stamp(f"{SKILL}/SKILL.md", skill.read())
 
 
 class BoardTest(unittest.TestCase):
+    script = SCRIPT
+    inherited_env = {}
+
     def setUp(self):
         self.github = GitHub()
         self.addCleanup(self.github.stop)
@@ -24,7 +29,7 @@ class BoardTest(unittest.TestCase):
         return self.run_unstamped("--stamp", stamp_in_the_skill_text(), *args)
 
     def run_unstamped(self, *args):
-        done = subprocess.run(["bash", SCRIPT, *args], env=self.github.env, capture_output=True,
+        done = subprocess.run(["bash", self.script, *args], env={**self.github.env, **self.inherited_env}, capture_output=True,
                               text=True, timeout=120)
         return done.returncode, done.stdout, done.stderr
 
@@ -122,6 +127,26 @@ class StaleSkillFolder(BoardTest):
 
     def test_dev_on_a_folder_that_matches_main_is_not_a_dev_run(self):
         self.assertNotIn("Dev run", self.ok("--dev", "read", BOARD))
+
+
+    DEEP = "agents/extra/deep/note.txt"
+
+    def a_folder_three_levels_deep(self):
+        folder = os.path.join(tempfile.mkdtemp(), "grill-async")
+        self.addCleanup(shutil.rmtree, os.path.dirname(folder), ignore_errors=True)
+        shutil.copytree(SKILL_DIR, folder)
+        os.makedirs(os.path.dirname(os.path.join(folder, self.DEEP)))
+        with open(os.path.join(folder, self.DEEP), "w") as note:
+            note.write("deep\n")
+        self.script = os.path.join(folder, "board.sh")
+        self.github.skill_files[self.DEEP] = "deep\n"
+
+    def test_a_file_three_folders_down_is_compared_too(self):
+        self.a_folder_three_levels_deep()
+        self.assertIn("Posted reply in Q21", self.ok(*self.SETTLE))
+        self.github.writes.clear()
+        self.github.skill_files[self.DEEP] = "changed on main\n"
+        self.assert_stopped_with_the_fix(*self.SETTLE)
 
 
 class Read(BoardTest):
@@ -550,7 +575,7 @@ class Abandon(OpenBoard):
     def test_posts_the_reason_closes_as_outdated_and_tells_a_github_source_ticket(self):
         self.source("Mindera/Alfie-BFF#77")
         out = self.ok("read", BOARD, "--abandon", self.REASON)
-        reason, close, ticket = self.github.writes
+        reason, ticket, close = self.github.writes
         self.assertEqual((reason["write"], reason["body"]), ("question", f"🤖 🚫 Abandoned: {self.REASON}"))
         self.assertEqual(close, {"write": "close", "reason": "OUTDATED"})
         self.assertEqual(ticket["issue"], "Mindera/Alfie-BFF#77")
@@ -586,6 +611,18 @@ class Abandon(OpenBoard):
         self.assertIn(f"🤖 🚫 Abandoned: {self.REASON}", out)
         self.assertIn("--- would close the board as outdated ---", out)
         self.assertIn("--- would comment on Mindera/Alfie-Home#39 ---", out)
+
+
+    def test_a_run_cut_at_the_close_is_finished_by_the_same_command(self):
+        self.source("Mindera/Alfie-BFF#77")
+        self.github.fail_next_write = [None, None, "lost"]
+        code, out, err = self.run_board("read", BOARD, "--abandon", self.REASON)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("The board is still open", err)
+        self.github.writes.clear()
+        out = self.ok("read", BOARD, "--abandon", self.REASON)
+        self.assertEqual(self.github.writes, [{"write": "close", "reason": "OUTDATED"}])
+        self.assertEqual(len(self.github.issue_comments), 1)
 
 
 class Withdraw(BareQuestion):
@@ -933,6 +970,13 @@ class Finish(OpenBoard):
         self.assertIn("--- would close the board as resolved ---", out)
 
 
+    def test_an_open_question_stops_finish(self):
+        self.github.ask(23, "Reopened after the summary")
+        err = self.refused("finish", BOARD, *self.PARTS)
+        self.assertIn("Q23 is still open", err)
+        self.assertIn("Nothing was posted", err)
+
+
 class FinishWayfinder(OpenBoard):
     TICKET = "https://github.com/Mindera/Alfie-Home/issues/29"
     LINE = "Finish posts one resolution and closes the board."
@@ -1017,6 +1061,27 @@ class FinishWayfinder(OpenBoard):
         self.assertIn("--- would close Mindera/Alfie-Home#29 ---", out)
         self.assertIn(f"--- would add to Decisions so far of the map Mindera/Alfie-Home#24 ---\n"
                       f"- [What Finish does]({self.TICKET}): {self.LINE}", out)
+
+
+    def finish(self):
+        return self.run_board("finish", BOARD, "--map-line", self.LINE)
+
+    def test_a_ticket_close_that_landed_is_reported_and_the_run_goes_on(self):
+        self.github.fail_next_write = [None, None, "landed"]
+        code, out, err = self.finish()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("Checked Mindera/Alfie-Home#29: posted.", out)
+        self.assertEqual(len(self.github.writes), 5)
+
+    def test_a_map_line_that_was_lost_is_added_by_the_next_run(self):
+        self.github.fail_next_write = [None, None, None, "lost"]
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("Checked the map Mindera/Alfie-Home#24: not posted.", err)
+        self.github.writes.clear()
+        code, out, err = self.finish()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual([w["write"] for w in self.github.writes], ["issue edit", "close"])
 
 
 class ClosedThreads(BareQuestion):
@@ -1491,6 +1556,130 @@ class FailedPost(OpenBoard):
         self.assertEqual(code, 1)
         self.assertIn("Checked GitHub: not posted.", err)
         self.assertEqual(self.github.writes, [])
+
+
+class FailedWriteChecks(OpenBoard):
+    OLD_BOARD = "https://github.com/Mindera/Alfie-Home/discussions/12"
+    SAID = "Something went wrong (HTTP 502)"
+
+    def failed(self, *args):
+        code, out, err = self.run_board(*args)
+        self.assertEqual(code, 1, out + err)
+        return out, err
+
+    def test_a_lost_board_is_not_taken_for_an_older_board_of_the_same_title(self):
+        self.github.recent_discussions.append({"title": "Grilling: paging the PDP", "url": self.OLD_BOARD})
+        self.github.fail_next_write = "lost"
+        out, err = self.failed(*Start.ARGS, "--source", "Mindera/Alfie-Home#39")
+        self.assertIn("Checked GitHub: not posted.", err)
+        self.assertNotIn(self.OLD_BOARD, out + err)
+        self.assertEqual(self.github.writes, [])
+
+    def test_a_landed_board_is_found_beside_an_older_board_of_the_same_title(self):
+        self.github.recent_discussions.append({"title": "Grilling: paging the PDP", "url": self.OLD_BOARD})
+        self.github.fail_next_write = "landed"
+        self.assertIn(f"Board: {NEW_BOARD}", self.ok(*Start.ARGS))
+
+    def test_a_lost_post_on_a_board_that_cannot_be_read_again_is_reported_as_not_known(self):
+        for args in (("context", BOARD, "--waiting", "- Rollout: waits on Q21"),
+                     ("ask", BOARD, "--title", "Page size", "--body", "b", "--recommend", "r")):
+            self.github.fail_next_write, self.github.reads_fail = "lost", False
+            self.github.reads_fail_after_a_write = True
+            out, err = self.failed(*args)
+            self.assertNotIn("unbound variable", err)
+            self.assertIn("not known whether", err)
+            self.assertIn("posts nothing twice", err)
+            self.assertEqual(self.github.writes, [])
+
+    def test_a_failed_write_shows_what_github_said(self):
+        self.github.fail_next_write = "lost"
+        self.assertIn(self.SAID, self.failed("ask", BOARD, "--title", "Page size", "--body", "b", "--recommend", "r")[1])
+        self.github.fail_next_write = "lost"
+        self.assertIn(self.SAID, self.failed("context", BOARD, "--waiting", "- Rollout: waits on Q21")[1])
+        self.github.fail_next_write = [None, "lost"]
+        self.assertIn(self.SAID, self.failed(*Start.ARGS, "--source", "Mindera/Alfie-Home#39")[1])
+        self.github.fail_next_write = "landed"
+        self.assertIn(self.SAID, self.ok("close", BOARD))
+
+    def test_a_failed_hide_shows_what_github_said(self):
+        self.github.comment("🤖 ✅ Settled (round 2): In the response body.", under=self.q21)
+        self.github.board["body"] = self.github.board["body"].replace(
+            "## How to take part\n", "## How to take part\n\nRound 5\n")
+        self.github.permissions = {"percy-ng": "admin"}
+        self.github.fail_next_write = [None, "lost"]
+        err = self.failed("context", BOARD)[1]
+        self.assertIn("while hiding Q21", err)
+        self.assertIn(self.SAID, err)
+
+    def test_ticket_comments_that_cannot_be_listed_stop_the_comment(self):
+        self.github.issue_comments_unlisted = True
+        out, err = self.failed(*Start.ARGS, "--source", "Mindera/Alfie-Home#39")
+        self.assertIn("could not list the comments of Mindera/Alfie-Home#39", err)
+        self.assertEqual(self.written("issue comment"), [])
+        self.assertIn(self.SAID, err)
+
+    def test_a_read_whose_round_write_failed_but_landed_keeps_its_marks(self):
+        self.github.permissions = {"percy-ng": "admin"}
+        self.q21["reactions"] = thumbs("percy-ng")
+        self.github.comment("C, after all", login="nhathoang-mindera", at="2027-01-05T10:00:00Z", under=self.q21)
+        self.github.fail_next_write = "landed"
+        thread = self.section(self.ok("read", BOARD), "Q21 ")
+        self.assertIn("👍 on the question: @percy-ng team", thread)
+        self.assertIn("- NEW @nhathoang-mindera team 2027-01-05T10:00:00Z", thread)
+
+
+class ScriptFault(OpenBoard):
+    def test_a_fault_in_the_script_is_not_blamed_on_github(self):
+        self.github.board["body"] = None
+        code, out, err = self.run_board("read", BOARD)
+        self.assertEqual(code, 1, out + err)
+        self.assertNotIn("GitHub could not read", err)
+        self.assertIn("fault in board.sh", err)
+        self.assertEqual(self.github.writes, [])
+
+
+class LongBoard(OpenBoard):
+    def fill(self, replies, size):
+        for n in range(replies):
+            self.github.comment(f"reply {n} " + "long words " * (size // 11), login="percy-ng", under=self.q21)
+
+    def test_a_board_with_long_replies_is_read_whole(self):
+        self.fill(40, 10_000)
+        thread = self.section(self.ok("read", BOARD), "Q21 ")
+        self.assertIn("reply 39 long words", thread)
+        self.assertGreater(len(thread), 400_000)
+
+    def test_a_board_past_what_the_machine_carries_says_so(self):
+        self.fill(40, 200_000)
+        code, out, err = self.run_board("settle", BOARD, "Q21", "In the response body.")
+        self.assertEqual(code, 1, out + err[:2000])
+        self.assertNotIn("GitHub could not read", err)
+        self.assertIn("more text than", err)
+        self.assertIn("Nothing was posted", err)
+        self.assertEqual(self.github.writes, [])
+
+
+class Arguments(BareQuestion):
+    inherited_env = {"GA_AGREEMENTS": "1", "GA_TOPIC": "LEAKED", "GA_ALL": "1"}
+
+    def test_settings_left_in_the_environment_are_not_taken(self):
+        self.reply("B", "percy-ng")
+        self.assertIn("Q21 has 1 of 2", self.refused("settle", BOARD, "Q21", "B"))
+        self.ok("context", BOARD)
+        self.assertNotIn("LEAKED", self.github.board["body"])
+
+    def test_a_decision_may_start_with_two_dashes(self):
+        self.github.backed(self.q21, "percy-ng", "nhathoang-mindera")
+        self.ok("settle", BOARD, "Q21", "--no-cache stays the default")
+        self.assertEqual(self.github.posts()[0]["body"], "🤖 ✅ Settled (round 1): --no-cache stays the default")
+        self.github.writes.clear()
+        self.assertIn("--force", self.refused("fact", BOARD, "Q21", "a fact", "--force"))
+
+    def test_a_missing_or_unknown_command_prints_the_usage_without_calling_github(self):
+        self.assertIn("Usage", self.refused("delete", BOARD))
+        self.assertIn("Usage", self.refused())
+        self.assertIn("--agreements", self.refused("context", BOARD, "--agreements", "0"))
+        self.assertEqual(self.github.requests, 0)
 
 
 if __name__ == "__main__":
