@@ -1505,6 +1505,8 @@ class Start(BoardTest):
             "Mindera/Alfie-Home", 15, "AF-134", closed_as="OUTDATED",
             comments=["🤖 ❓ **Q1** - **A**: b", "🤖 🚫 Abandoned: The scope moved to AF-140.", "Thanks"])
         finished = self.github.earlier_board("Mindera/Alfie-iOS", 320, "[AF-134](x)", closed_as="RESOLVED")
+        where = self.ok("where", "--source", "AF-134")
+        self.assertIn(f"{abandoned}, closed as outdated (abandoned: The scope moved to AF-140.)", where)
         out = self.ok(*self.ARGS, "--source", "AF-134")
         board, = self.github.writes
         context = board["body"].split("## Context\n\n")[1].split("\n\n## How to take part")[0]
@@ -1513,8 +1515,6 @@ class Start(BoardTest):
         self.assertIn(f"- {finished}, closed as resolved (finished)", context)
         self.assertEqual(board["title"], "Grilling: paging the PDP")
         self.assertIn(f"Board: {NEW_BOARD}", out)
-        where = self.ok("where", "--source", "AF-134")
-        self.assertIn(f"{abandoned}, closed as outdated (abandoned: The scope moved to AF-140.)", where)
 
     def test_stops_when_a_repo_cannot_be_searched(self):
         self.github.unlisted.add("Mindera/Alfie-Android")
@@ -1578,6 +1578,37 @@ class FailedPost(OpenBoard):
         self.assertIn("Checked GitHub: posted.", out)
         self.assertIn(f"Board: {NEW_BOARD}", out)
         self.assertEqual(len(self.written("board")), 1)
+
+    def test_a_board_whose_creation_is_not_known_is_not_created_again(self):
+        self.github.fail_next_write, self.github.reads_fail_after_a_write = "landed", True
+        code, _, err = self.run_board(*Start.ARGS)
+        self.assertEqual(code, 1)
+        self.assertIn("not known whether", err)
+        self.github.reads_fail = self.github.reads_fail_after_a_write = False
+        out = self.ok(*Start.ARGS)
+        self.assertIn("not created again", out)
+        self.assertIn(f"Board: {NEW_BOARD}", out)
+        self.assertEqual(len(self.written("board")), 1)
+
+    def test_a_ticket_comment_that_was_lost_is_posted_by_the_same_start(self):
+        start = (*Start.ARGS, "--source", "Mindera/Alfie-Home#39")
+        self.github.fail_next_write = [None, "lost"]
+        code, _, err = self.run_board(*start)
+        self.assertEqual(code, 1)
+        self.assertIn("Missing: the comment on the ticket.", err)
+        out = self.ok(*start)
+        self.assertIn(f"Board: {NEW_BOARD}", out)
+        self.assertEqual(len(self.written("board")), 1)
+        comment, = self.written("issue comment")
+        self.assertEqual(comment["issue"], "Mindera/Alfie-Home#39")
+        self.assertIn(NEW_BOARD, comment["body"])
+
+    def test_another_start_for_a_ticket_with_an_open_board_is_still_refused(self):
+        self.ok(*Start.ARGS, "--source", "Mindera/Alfie-Home#39")
+        self.github.writes.clear()
+        err = self.refused("start", "--title", "paging the PDP", "--topic", "How the PDP pages.", "--context",
+                           "Another session.", "--source", "Mindera/Alfie-Home#39")
+        self.assertIn(NEW_BOARD, err)
 
     def test_a_board_that_was_lost_is_reported_not_posted(self):
         self.github.fail_next_write = "lost"

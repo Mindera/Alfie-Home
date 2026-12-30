@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30d"
+STAMP="2026-12-30e"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -57,7 +57,8 @@ fact, propose, settle and reask are refused on a closed question.
 --source is a GitHub issue (owner/repo#12 or its URL) or a Jira key (AF-134). The board starts in
 the issue's repo, or on Mindera/Alfie-Home for a Jira key or no ticket; --repo, from the driver
 only, overrides that. where and start stop when Discussions is off there or the ticket has an
-open board, and start links the ticket's closed boards in Context.
+open board, and start links the ticket's closed boards in Context. start run again with the
+same arguments after a failure takes up the board it created and posts what is still missing.
 ask --from C<k> asks a team comment, named as read prints it, as a question; --backs is the
 answer that comment states, and counts its author once.
 withdraw works when the teammate who started the board, or the one whose comment became the
@@ -542,12 +543,28 @@ def start:
   | (earlier | map(select(.state == "open"))[0]) as $open
   | (earlier | map(select(.state == "closed") | "\(.url), \(.closed)")) as $closed
   | (arg("KNOWN_BOARDS") // "" | split("\n")) as $known
-  | if arg("MODE") == "find-board" then
+  | def new_body:
+      ("> 🤖 Async grilling session, run with `/grill-async`. Started by @\(.data.viewer.login)."
+        + (if $source then " Source ticket: \($source)" else "" end)) as $header
+      | (arg("CONTEXT") + (if ($closed | length) > 0
+          then "\n\nEarlier boards for this ticket, closed. Their decisions are not carried over:\n\n" + ($closed | map("- " + .) | join("\n"))
+          else "" end)) as $context
+      | {board: {body: ""}, questions: []} | render_body($header; $context);
+    def started_already:
+      new_body as $body
+      | $r.discussions.nodes
+      | map(select(.title == $title and (.closed | not) and (.body // "" | gsub("\r\n"; "\n") | strip) == $body))[0];
+    def link_from_the_ticket:
+      (select(arg("SOURCE_REPO")) | "issue \(arg("SOURCE_REPO")) \(arg("SOURCE_N")) \("🤖 The team is grilling this ticket on a board: @@NEW_URL@@" | @base64)"),
+      say("Board: @@NEW_URL@@");
+    if arg("MODE") == "find-board" then
       ($r.discussions.nodes | map(select(.title == $title and (.url | IN($known[]) | not)))[0].url) // empty
     elif $r.hasDiscussionsEnabled | not then
       refuse("Discussions is off for \($repo), so a board cannot start there. Nothing was created. Turn it on with:\n\n    gh api -X PATCH repos/\($repo) -F has_discussions=true\n\nThen start again. The script picks no other repo; only the driver names one, with --repo <name>.")
     elif $category == null then refuse("\($repo) has no General discussion category to hold the board.")
     elif arg("MODE") == "check" then $r.discussions.nodes[] | "known \(.url)"
+    elif arg("MODE") == "start" and started_already then
+      "adopt \(started_already.url)", say("Already on GitHub, not created again: the board."), link_from_the_ticket
     elif $open then
       refuse("\($ticket) has an open board already: \($open.url)\nNothing was created. The driver advances that board, or abandons it first with --abandon \"<reason>\".")
     elif arg("MODE") == "where" then
@@ -556,15 +573,7 @@ def start:
            elif ($closed | length) == 0 then "no board yet for \($ticket)"
            else "closed for \($ticket), read as evidence only, no decision carried over:\n" + ($closed | map("  - " + .) | join("\n")) end)
         + "\nA fresh board can start in \($repo).")
-    else
-      ("> 🤖 Async grilling session, run with `/grill-async`. Started by @\(.data.viewer.login)."
-        + (if $source then " Source ticket: \($source)" else "" end)) as $header
-      | (arg("CONTEXT") + (if ($closed | length) > 0
-          then "\n\nEarlier boards for this ticket, closed. Their decisions are not carried over:\n\n" + ($closed | map("- " + .) | join("\n"))
-          else "" end)) as $context
-      | "create \($r.id) \($category.id) \($title | @base64) \({board: {body: ""}, questions: []} | render_body($header; $context) | @base64)",
-        (select(arg("SOURCE_REPO")) | "issue \(arg("SOURCE_REPO")) \(arg("SOURCE_N")) \("🤖 The team is grilling this ticket on a board: @@NEW_URL@@" | @base64)"),
-        say("Board: @@NEW_URL@@")
+    else "create \($r.id) \($category.id) \($title | @base64) \(new_body | @base64)", link_from_the_ticket
     end;
 '
 
@@ -572,7 +581,7 @@ REPO_QUERY='query($owner:String!,$repo:String!){
   viewer{login}
   repository(owner:$owner,name:$repo){
     id hasDiscussionsEnabled discussionCategories(first:25){nodes{id name}}
-    discussions(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{title url}}}}'
+    discussions(first:10,orderBy:{field:CREATED_AT,direction:DESC}){nodes{title url body closed}}}}'
 
 BOARDS_QUERY='query($owner:String!,$repo:String!,$endCursor:String){repository(owner:$owner,name:$repo){
   discussions(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
@@ -1044,6 +1053,7 @@ run() {
       close) close_board $arguments ;;
       issue) comment_on_ticket $arguments ;;
       create) create_board $arguments ;;
+      adopt) NEW_URL=$arguments ;;
       close-ticket) close_ticket $arguments ;;
       map) add_to_map $arguments ;;
     esac
