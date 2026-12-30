@@ -357,6 +357,11 @@ class Threads(OpenBoard):
                           (self.q21["id"], "🤖 Proposed: The cursor moves to the body.")])
         self.assertIn("Q21 open:", self.ok("read", BOARD))
 
+    def test_fact_and_propose_refuse_a_closed_question(self):
+        self.assertIn("Q1 is settled", self.refused("fact", BOARD, "Q1", "late"))
+        self.assertIn("Q1 is settled", self.refused("fact", BOARD, "Q1", "late", "--recommend", "other"))
+        self.assertIn("Q4 was asked again as Q6", self.refused("propose", BOARD, "Q4", "late"))
+
     def test_the_same_reply_is_never_posted_twice(self):
         self.ok("fact", BOARD, "Q21", "the cursor is in the header today.")
         out = self.ok("fact", BOARD, "Q21", "the cursor is in the header today.")

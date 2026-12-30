@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30c"
+STAMP="2026-12-30d"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -53,6 +53,7 @@ no round is never hidden.
 on a later run the new number holds for every open question. A teammate counts once per
 question, by a reply or a 👍. fact --recommend drops the question's earlier replies and 👍 from
 that count. A thread takes $MAX_FACTS facts; reask puts them into the new question.
+fact, propose, settle and reask are refused on a closed question.
 --source is a GitHub issue (owner/repo#12 or its URL) or a Jira key (AF-134). The board starts in
 the issue's repo, or on Mindera/Alfie-Home for a Jira key or no ticket; --repo, from the driver
 only, overrides that. where and start stop when Discussions is off there or the ticket has an
@@ -408,6 +409,8 @@ def plan:
     if .board.closed then refuse("This board is closed as \(closed_as): its session \(if closed_as == "outdated" then "was abandoned" else "is finished" end). Nothing was posted.")
     elif ($command | IN("fact", "propose", "settle", "reask", "reopen", "withdraw")) and $q == null then
       refuse("There is no Q\($n) on this board.")
+    elif ($command | IN("fact", "propose", "settle", "reask")) and $q.status != "open" then
+      refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
     elif $command == "ask" then
       next_number as $next | open_with_title(arg("TITLE"); 0) as $same
       | (arg("FROM") // "0" | tonumber) as $c
@@ -436,19 +439,17 @@ def plan:
       else reply($q; "Q\($n)"; "🤖 Fact: " + arg("TEXT")), sync end
     elif $command == "propose" then reply($q; "Q\($n)"; "🤖 Proposed: " + arg("TEXT")), sync
     elif $command == "settle" then
-      if $q.status != "open" then refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
-      elif ($q | took_part | length) < $needed then
+      if ($q | took_part | length) < $needed then
         refuse("Q\($n) has \($q | count($needed)): settle takes \($needed) teammates who replied or gave a 👍 in its thread. The agent and outsiders do not count. Q\($n) stays open. Nothing was posted.")
       else post($q.id; "reply in Q\($n)"; "🤖 ✅ Settled (round \($round)): " + arg("TEXT")),
         (with_question($n; . + {status: "settled", decision: (arg("TEXT") | strip | split("\n")[0])}) | sync) end
     elif $command == "reask" then
-      if $q.status != "open" then refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
-      else open_with_title(arg("TITLE"); $n) as $same
-        | ($same.n // next_number) as $next
-        | (if $same then say("Q\($next) already asks this, so no new question was posted.")
-           else post(null; "question Q\($next)"; question_body($next; $q | folded_facts($n))) end),
-          post($q.id; "reply in Q\($n)"; "🤖 ↪️ Asked again as Q\($next) (round \($round))"),
-          ((if $same then . else asked($next) end) | with_question($n; .status = "reasked") | sync) end
+      open_with_title(arg("TITLE"); $n) as $same
+      | ($same.n // next_number) as $next
+      | (if $same then say("Q\($next) already asks this, so no new question was posted.")
+         else post(null; "question Q\($next)"; question_body($next; $q | folded_facts($n))) end),
+        post($q.id; "reply in Q\($n)"; "🤖 ↪️ Asked again as Q\($next) (round \($round))"),
+        ((if $same then . else asked($next) end) | with_question($n; .status = "reasked") | sync)
     elif $command == "reopen" then
       if $q.status == "open" then refuse("Q\($n) is open already. Nothing was posted.")
       elif $q.status == "reasked" then refuse("Q\($n) \($q | closed_reason): that is the question to reopen. Nothing was posted.")
