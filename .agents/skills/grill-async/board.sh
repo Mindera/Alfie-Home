@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-29f"
+STAMP="2026-12-30a"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -553,8 +553,8 @@ def start:
            else "closed for \($ticket), read as evidence only, no decision carried over:\n" + ($closed | map("  - " + .) | join("\n")) end)
         + "\nA fresh board can start in \($repo).")
     else
-      "> 🤖 Async grilling session, run with `/grill-async`. Started by @\(.data.viewer.login)."
-        + (if $source then " Source ticket: \($source)" else "" end) as $header
+      ("> 🤖 Async grilling session, run with `/grill-async`. Started by @\(.data.viewer.login)."
+        + (if $source then " Source ticket: \($source)" else "" end)) as $header
       | (arg("CONTEXT") + (if ($closed | length) > 0
           then "\n\nEarlier boards for this ticket, closed. Their decisions are not carried over:\n\n" + ($closed | map("- " + .) | join("\n"))
           else "" end)) as $context
