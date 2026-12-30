@@ -683,6 +683,20 @@ class Withdraw(BareQuestion):
         self.reply("withdraw", "percy-ng")
         self.assert_withdrawn_by("percy-ng")
 
+    def test_the_right_follows_a_question_that_is_asked_again(self):
+        self.github.comment("We should also page the search.", login="percy-ng", at=EARLIER)
+        self.ok("ask", BOARD, "--from", "C1", "--backs", "Page it", "--title", "Paging the search", "--body", "b",
+                "--recommend", "Page it")
+        self.ok("reask", BOARD, "Q22", "--title", "Paging the search, again", "--body", "b", "--recommend", "r")
+        self.assertIn("- Q23: 0 of 2 · ", self.open_line(23))
+        again = self.github.thread(23)
+        self.github.comment("withdraw", login="nhathoang-mindera", under=again)
+        self.github.writes.clear()
+        self.assertIn("@percy-ng", self.refused("withdraw", BOARD, "Q23"))
+        self.github.comment("withdraw", login="percy-ng", under=again)
+        self.ok("withdraw", BOARD, "Q23")
+        self.assertEqual(self.github.posts()[-1]["body"], "🤖 🚫 Withdrawn by @percy-ng (round 1)")
+
     def test_another_teammate_is_refused(self):
         self.from_the_comment_of("percy-ng")
         self.reply("withdraw", "nhathoang-mindera")

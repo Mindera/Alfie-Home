@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30b"
+STAMP="2026-12-30c"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -60,7 +60,7 @@ open board, and start links the ticket's closed boards in Context.
 ask --from C<k> asks a team comment, named as read prints it, as a question; --backs is the
 answer that comment states, and counts its author once.
 withdraw works when the teammate who started the board, or the one whose comment became the
-question, replied "withdraw" in its thread.
+question, replied "withdraw" in its thread. That right follows the question when it is asked again.
 finish posts one resolution as the last comment on the board and on a GitHub source ticket,
 then closes the board as resolved. It is refused while a question is open or the 🏁 summary is
 missing. The script lists the decisions; the options carry the rest:
@@ -191,10 +191,13 @@ def model:
         else . end] as $threads
   | (reduce ($threads | map(select((.n or .summary) | not)) | sort_by(.createdAt))[] as $t ([];
       . + [$t + (if $t.mark == "team" then {c: ((map(select(.c)) | length) + 1), asked: ([$t | asked_as][0])} else {} end)])) as $others
-  | {board: $board, lastRun: $lastRun,
-     questions: ($threads | map(select(.n)
-       | .n as $n | . + {origin: ($others | map(select(.asked.n == $n) | {login, at: .createdAt, backs: .asked.backs})[0])})
-       | sort_by(.n)),
+  | ($threads | map(select(.n))) as $asked
+  | def origin($n):
+      ($others | map(select(.asked.n == $n) | {login, at: .createdAt, backs: .asked.backs})[0])
+      // ($asked | map(select(.status == "reasked" and .n < $n and .successor == ($n | tostring)))[0]
+          | select(. != null) | origin(.n) | {login, at});
+    {board: $board, lastRun: $lastRun,
+     questions: ($asked | map(. + {origin: [origin(.n)][0]}) | sort_by(.n)),
      threads: $threads,
      summary: ($threads | map(select(.summary)) | last),
      others: $others};
