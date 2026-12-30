@@ -4,11 +4,13 @@ Tests for [`board.sh`](../../.agents/skills/grill-async/board.sh), the script ev
 writes its board through, and the check that a change to the skill folder raised its version stamp.
 
 **No test touches GitHub.** The `grill-async board script` workflow runs both on every pull request that
-changes the skill folder, this folder or the workflow.
+changes the skill folder, this folder or the workflow. It runs the tests twice: on the runner's `gh`, and on
+`gh` 2.93.0, the oldest version the script supports. An older `gh` bundles an older jq that rejects newer syntax.
 
 ## Run it locally
 
-Needs `gh`, `python3` and `git`. No login is used.
+Needs `gh`, `python3` and `git`. No login is used. The tests use the first `gh` on `PATH`, so an older
+release binary put first runs them on that version.
 
 ```bash
 python3 -m unittest discover -s scripts/grill-async
