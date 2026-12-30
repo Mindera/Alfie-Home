@@ -545,9 +545,9 @@ class Agreements(BareQuestion):
 
     def test_a_board_with_no_agreements_line_needs_two(self):
         self.assertNotIn("Agreements needed", self.github.board["body"])
+        self.reply("Yes", "percy-ng")
         self.assertIn("Agreements needed: 2", self.ok("read", BOARD))
         self.github.writes.clear()
-        self.reply("Yes", "percy-ng")
         self.assert_settle_refused("1 of 2")
 
     def test_agreements_takes_a_whole_number_from_one_up(self):
@@ -1266,6 +1266,85 @@ class Rounds(BareQuestion):
         self.assertIn(f"Q23 withdrawn by @{self.github.viewer}: Page size, again\n", out)
         self.assertIn("that became this question, backs: Yes\n", self.section(out, "Q24 "))
         self.assertIn("· C1, asked as Q24", out)
+
+
+class ReadPoint(BareQuestion):
+    LATER = "2027-01-06T09:00:00Z"
+    SETTLE = ("settle", BOARD, "Q21", "In the response body.")
+    REASK = ("reask", BOARD, "Q21", "--title", "Cursor again", "--body", "b", "--recommend", "r")
+
+    def setUp(self):
+        super().setUp()
+        self.reply("Yes, the body", "percy-ng", at=EARLIER)
+        self.reply("Yes", "nhathoang-mindera", at=EARLIER)
+
+    def read_point_lines(self):
+        return [line for line in self.github.board["body"].split("\n") if line.startswith("Read up to")]
+
+    def refused_after_the_read(self, *args):
+        sent = len(self.github.writes)
+        code, out, err = self.run_board(*args)
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(self.github.writes[sent:], [])
+        return err
+
+    def test_read_records_the_newest_comment_or_thumb_it_read(self):
+        self.reply("Still yes", "percy-ng", at="2027-01-05T10:00:00Z")
+        self.ok("read", BOARD)
+        self.assertEqual(self.read_point_lines(), ["Read up to 2027-01-05T10:00:00Z"])
+        self.q21["reactions"] = thumbs("percy-ng", at=self.LATER)
+        self.ok("read", BOARD)
+        self.assertEqual(self.read_point_lines(), [f"Read up to {self.LATER}"])
+        self.ok("fact", BOARD, "Q21", "it is in the header today.")
+        self.assertEqual(self.read_point_lines(), [f"Read up to {self.LATER}"])
+
+    def test_settle_is_refused_over_a_team_reply_that_landed_after_the_read(self):
+        self.ok("read", BOARD)
+        self.reply("No: the header is cut at 8 KB", "percy-ng", at=self.LATER)
+        err = self.refused_after_the_read(*self.SETTLE)
+        self.assertIn("Q21 has 1 team reply newer than the last read of the board", err)
+        self.assertIn(f"read {BOARD} Q21", err)
+        self.assertIn("Nothing was posted", err)
+
+    def test_settle_is_refused_over_a_team_thumb_that_landed_after_the_read(self):
+        self.ok("read", BOARD)
+        self.q21["reactions"] = thumbs("percy-ng", "passer-by", at=self.LATER)
+        self.assertIn("Q21 has 1 team 👍 newer than the last read", self.refused_after_the_read(*self.SETTLE))
+
+    def test_reask_and_withdraw_are_refused_over_it_too(self):
+        self.ok("read", BOARD)
+        self.reply("withdraw", self.github.viewer, at=self.LATER)
+        self.assertIn("Q21 has 1 team reply newer", self.refused_after_the_read(*self.REASK))
+        self.assertIn("Q21 has 1 team reply newer", self.refused_after_the_read("withdraw", BOARD, "Q21"))
+
+    def test_a_team_comment_is_not_asked_over_a_reply_that_landed_after_the_read(self):
+        comment = self.github.comment("The search should page too.", login="percy-ng", at=EARLIER)
+        self.ok("read", BOARD)
+        self.github.comment("Not the search, the wishlist", login="nhathoang-mindera", under=comment, at=self.LATER)
+        err = self.refused_after_the_read(*TeamComment.ASK, "--from", "C1")
+        self.assertIn("C1 has 1 team reply newer than the last read", err)
+        self.assertIn(f"read {BOARD} --all", err)
+
+    def test_the_next_read_shows_it_and_the_question_closes(self):
+        self.ok("read", BOARD)
+        self.reply("Yes, and cap it at 8 KB", "percy-ng", at=self.LATER)
+        self.refused_after_the_read(*self.SETTLE)
+        self.assertIn("Yes, and cap it at 8 KB", self.section(self.ok("read", BOARD), "Q21 "))
+        self.assertIn("Posted reply in Q21", self.ok(*self.SETTLE))
+
+    def test_a_later_reply_of_the_agent_or_an_outsider_or_in_another_thread_stops_nothing(self):
+        q22 = self.github.ask(22, "Page size", at=EARLIER)
+        self.ok("read", BOARD)
+        self.reply("🤖 Fact: it is in the header today.", self.github.viewer, at=self.LATER)
+        self.reply("Buy my coins", "passer-by", at=self.LATER, association="NONE")
+        self.q21["reactions"] = thumbs("passer-by", at=self.LATER)
+        self.github.comment("50 a page", login="percy-ng", under=q22, at=self.LATER)
+        self.assertIn("Posted reply in Q21", self.ok(*self.SETTLE))
+
+    def test_a_board_that_records_no_read_closes_as_before(self):
+        self.reply("Yes, still", "percy-ng", at=self.LATER)
+        self.assertIn("Posted reply in Q21", self.ok(*self.SETTLE))
+        self.assertEqual(self.read_point_lines(), [])
 
 
 class Hiding(BareQuestion):

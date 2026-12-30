@@ -37,6 +37,7 @@ top: `open_board()`, `ask()`, `comment()`, `issue()`, `earlier_board()`, `permis
 | What a command sent | `writes`, one record per write, in order |
 | A write GitHub fails | `fail_next_write = "lost"` (never applied) or `"landed"` (applied, answered with an error); a list fails the command's writes in turn, `None` for one that works |
 | A board that cannot be read | `reads_fail`, or `reads_fail_after_a_write` for the check after a failed write |
+| A reply or 👍 that lands after a `read` | `at=` later than everything on the board at that `read`; the script compares GitHub's times only, never the local clock |
 | A folder that differs from `main` | `skill_files`, what `main` holds, loaded from the local skill folder |
 
 A new query, mutation or REST path in the script needs its branch in the stand-in.

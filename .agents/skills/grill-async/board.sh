@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30f"
+STAMP="2026-12-30g"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -45,6 +45,10 @@ read <board> starts a round, one for each run: it writes Round <k> to the board 
 marker that closes a thread records its round. It prints a closed thread as one line, or in full
 when a team reply or 👍 is newer than the closing marker, and shows such a thread again when it
 was hidden. read --all prints every thread in full and read Q<n> that one; they start no round.
+read <board> also writes Read up to <time> to the board body, the newest comment or 👍 it read.
+settle, reask, withdraw and ask --from are refused while their thread holds a team reply or 👍
+newer than that: the run was not shown it, so the thread waits for the next run's read. A board
+with no Read up to line, one no read has run on since this rule, refuses none of them for it.
 context ends a run: it hides a closed thread, question and replies, once the round is $HIDE_AFTER_ROUNDS or more
 past its marker's round with no team reply or 👍 since. Settled threads are hidden as resolved,
 the others as outdated. reopen shows a hidden thread again first. A thread whose marker records
@@ -184,6 +188,7 @@ def model:
   | [$records[] | select(.type == "comment") | .replies += ($more[.id] // [])] as $comments
   | ([($comments[] | ., .replies[] | select(mark == "agent") | .createdAt), ($board.editedAt // empty)]
       | max // $board.createdAt) as $lastRun
+  | ([$board.createdAt, ($comments[] | ., .replies[] | .createdAt, .thumbs[].at)] | max) as $seen
   | def marked:
       . + {mark: mark}
       | .new = (.mark != "agent" and .createdAt > $lastRun)
@@ -200,7 +205,7 @@ def model:
       ($others | map(select(.asked.n == $n) | {login, at: .createdAt, backs: .asked.backs})[0])
       // ($numbered | map(select(.status == "reasked" and .n < $n and .successor == ($n | tostring)))[0]
           | select(. != null) | origin(.n) | {login, at});
-    {board: $board, lastRun: $lastRun,
+    {board: $board, lastRun: $lastRun, seen: $seen,
      questions: ($numbered | map(. + {origin: [origin(.n)][0]}) | sort_by(.n)),
      threads: $threads,
      summary: ($threads | map(select(.summary)) | last),
@@ -214,16 +219,13 @@ def body_parts:
     then .at = $line[3:] else .parts[.at] += [$line] end)
   | .parts | map_values(join("\n") | strip);
 
-def needed:
-  arg("AGREEMENTS")
-  // ([.board.body // "" | body_parts["How to take part"] // "" | split("\n")[]
-       | capture("^Agreements needed: (?<n>[0-9]+)$").n][0])
-  // default_agreements | tonumber;
+def take_part_line($re): [.board.body // "" | body_parts["How to take part"] // "" | split("\n")[] | capture($re).v][0];
 
-def round:
-  .round // (arg("ROUND")
-    // ([.board.body // "" | body_parts["How to take part"] // "" | split("\n")[] | capture("^Round (?<k>[0-9]+)$").k][0])
-    // "1" | tonumber);
+def needed: arg("AGREEMENTS") // take_part_line("^Agreements needed: (?<v>[0-9]+)$") // default_agreements | tonumber;
+
+def round: .round // (arg("ROUND") // take_part_line("^Round (?<v>[0-9]+)$") // "1" | tonumber);
+
+def read_up_to: .readUpTo // take_part_line("^Read up to (?<v>\\S+)$");
 
 def recommendation_changed:
   .recommendedAt // ([.replies[]? | select(.mark == "agent" and (.body | test("\n\n➡️ Recommended now: "))) | .createdAt] | max) // "";
@@ -247,18 +249,19 @@ def facts:
 
 def closing:
   if .n then select(.status != "open") | {at: .closedAt, round} else .asked // empty | {at, round} end;
-def team_since:
-  ([closing][0].at // "9999") as $at
-  | {replies: ([.replies[] | select(.mark == "team" and .createdAt > $at)] | length),
-     thumbs: ([.thumbs[], .replies[].thumbs[] | select(.mark == "team" and .at > $at)] | length)};
+def team_after($at):
+  {replies: ([.replies[] | select(.mark == "team" and .createdAt > $at)] | length),
+   thumbs: ([.thumbs[], .replies[].thumbs[] | select(.mark == "team" and .at > $at)] | length)};
+def team_since: team_after([closing][0].at // "9999");
+def activity:
+  [(.replies | select(. > 0) | "\(.) team " + (if . == 1 then "reply" else "replies" end)),
+   (.thumbs | select(. > 0) | "\(.) team 👍")] | join(", ");
+def unread($at): $at != null and (team_after($at) | .replies + .thumbs > 0);
 def quiet: [closing][0] != null and (team_since | .replies + .thumbs == 0);
 def detail: arg("ALL") != null or arg("Q") != null;
 def brief: quiet and (detail | not);
 def since_line:
-  team_since | select(.replies + .thumbs > 0)
-  | "  newer than its closing marker: "
-    + ([(.replies | select(. > 0) | "\(.) team " + (if . == 1 then "reply" else "replies" end)),
-        (.thumbs | select(. > 0) | "\(.) team 👍")] | join(", "));
+  team_since | select(.replies + .thumbs > 0) | "  newer than its closing marker: " + activity;
 
 def thread_label:
   (if .n then "Q\(.n)" else "C\(.c)" end) + (.replies | length | if . > 0 then " and its " + plural("reply") else "" end);
@@ -351,8 +354,8 @@ def say($text): "say \($text | @base64)";
 def refuse($text): "die 2 \($text | @base64)";
 def post($parent; $label; $body): "comment \($parent // "-") \($label | @base64) \($body | strip | @base64)";
 
-def how_to_take_part($needed; $round):
-  "Agreements needed: \($needed)\n\nRound \($round)\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled. A closed question is hidden on the page \(hide_after_rounds) rounds after it closed; a round is one run of the agent. Decisions so far still lists it, and a team reply or 👍 in its thread shows it again.";
+def how_to_take_part($needed; $round; $read):
+  "Agreements needed: \($needed)\n\nRound \($round)" + ($read | if . then "\n\nRead up to \(.)" else "" end) + "\n\nEach comment below is one question with a recommended answer. To answer, reply in its thread or give a 👍: a 👍 on the question backs the recommendation, a 👍 on a reply backs that reply. A question settles when that many teammates back the same answer, and stays open until then, however long that takes. Each teammate counts once per question, by their latest reply or 👍, and the teammate who runs a round counts as one like anyone else. Open lists each open question with the teammates who have answered it so far. Start your reply with plain text: a comment that starts with 🤖 is read as the agent'"'"'s. Any teammate starts the next round. When teammates back different answers, the question is asked again under a new number; once that one is settled, it stays settled. A closed question is hidden on the page \(hide_after_rounds) rounds after it closed; a round is one run of the agent. Decisions so far still lists it, and a team reply or 👍 in its thread shows it again. Read up to is the newest reply or 👍 the agent read in its last round: a newer one keeps its question open until the next round.";
 
 def decision_line: "- **Q\(.n) \(.title)**: \(if .status == "withdrawn" then withdrawn_text else .decision end) ([thread](\(.url)))";
 def decisions: map(select(.status == "settled" or .status == "withdrawn") | decision_line) | join("\n");
@@ -364,7 +367,7 @@ def render_body($header; $context):
   | [($header // $old.header),
      "## Topic", (arg("TOPIC") // $old.Topic // ""),
      "## Context", ($context // $old.Context // ""),
-     "## How to take part", how_to_take_part($needed; round),
+     "## How to take part", how_to_take_part($needed; round; read_up_to),
      "## Open", (.questions | map(select(.status == "open") | "- Q\(.n): \(count($needed)) · **\(.title)** ([thread](\(.url)))") | join("\n") | or_else("No question is open.")),
      "## Decisions so far", (.questions | decisions | or_else("None yet.")),
      "## Waiting", (arg("WAITING") // $old.Waiting | or_else("Nothing is waiting."))]
@@ -381,6 +384,8 @@ def open_with_title($title; $not): .questions | map(select(.status == "open" and
 def with_question($n; change): .questions |= map(if .n == $n then change else . end);
 def asked($n): .questions += [{n: $n, title: arg("TITLE"), url: "@@NEW_URL@@", status: "open"}];
 def closed_reason: if .status == "settled" then "is settled" elif .status == "withdrawn" then "was withdrawn" else "was asked again as Q\(.successor // "?")" end;
+def not_read($label; $at; $see):
+  refuse("\($label) has \(team_after($at) | activity) newer than the last read of the board, so this run was not shown it and closes nothing over it. See it with \($see) and name it in your report: the next run reads and judges it. \($label) stays as it is. Nothing was posted.");
 def reply($thread; $where; $body):
   if any($thread.replies[]; .mark == "agent" and (.body | strip) == ($body | strip))
   then say("Already on the board, not posted again: reply in \($where).")
@@ -408,12 +413,15 @@ def plan:
   | (.questions | map(select(.n == $n))[0]) as $q
   | needed as $needed
   | round as $round
+  | read_up_to as $shown
   | "board \(.board.id)",
     if .board.closed then refuse("This board is closed as \(closed_as): its session \(if closed_as == "outdated" then "was abandoned" else "is finished" end). Nothing was posted.")
     elif ($command | IN("fact", "propose", "settle", "reask", "reopen", "withdraw")) and $q == null then
       refuse("There is no Q\($n) on this board.")
     elif ($command | IN("fact", "propose", "settle", "reask")) and $q.status != "open" then
       refuse("Q\($n) \($q | closed_reason). Nothing was posted.")
+    elif ($command | IN("settle", "reask", "withdraw")) and $q.status == "open" and ($q | unread($shown)) then
+      $q | not_read("Q\($n)"; $shown; "read \($m.board.url) Q\($n)")
     elif $command == "ask" then
       next_number as $next | open_with_title(arg("TITLE"); 0) as $same
       | (arg("FROM") // "0" | tonumber) as $c
@@ -423,6 +431,7 @@ def plan:
           else post(null; "question Q\($next)"; question_body($next)), (asked($next) | sync) end
         elif $from == null then refuse("There is no C\($c) on this board: read names each team comment that can become a question. Nothing was posted.")
         elif $from.asked then refuse("C\($c) is already asked as Q\($from.asked.n). Nothing was posted.")
+        elif $from | unread($shown) then $from | not_read("C\($c)"; $shown; "read \($m.board.url) --all")
         else ($same.n // $next) as $number
           | (if $same then say("Q\($number) already asks this, so no new question was posted.")
              else post(null; "question Q\($number)"; question_body($number)) end),
@@ -482,7 +491,7 @@ def plan:
         elif (.questions | decisions) == "" then refuse("Nothing is settled yet, so there is no 🏁 summary to post.")
         elif (.summary.body // "" | strip) == $body then say("Already on the board, not posted again: the 🏁 summary."), sync
         else post(null; "🏁 summary"; $body), sync end
-    elif $command == "begin" then (.round = $round + 1) | "round \(.round)", unhide_lines, sync
+    elif $command == "begin" then (.round = $round + 1 | .readUpTo = .seen) | "round \(.round)", unhide_lines, sync
     elif $command == "context" then (sync // empty), hide_lines, say("The board body is up to date.")
     elif $command == "close" then "close"
     elif $command == "abandon" then
