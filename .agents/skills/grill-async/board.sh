@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30a"
+STAMP="2026-12-30b"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -114,7 +114,7 @@ if .data.node then
 else
   .data.viewer.login as $viewer
   | (.data.repository.discussion // error("no such discussion"))
-  | ({type: "board", id, number, title, body, url, closed, stateReason, createdAt, editedAt: .lastEditedAt,
+  | ({type: "board", id, number, title, body: (.body // "" | gsub("\r\n"; "\n")), url, closed, stateReason, createdAt, editedAt: .lastEditedAt,
       startedBy: (.author.login // "ghost"), viewer: $viewer, repo: $ENV.GA_REPO} | record),
     (.comments.nodes[]
       | ((item + {type: "comment", replies: [.replies.nodes[] | item]}) | record),

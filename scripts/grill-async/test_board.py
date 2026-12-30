@@ -524,6 +524,16 @@ class Agreements(BareQuestion):
         self.assertIn("Agreements needed: 3\n", self.github.board["body"])
         self.assertIn("- Q22: 0 of 3 · ", self.open_line(22))
 
+    def test_a_body_saved_with_windows_line_endings_keeps_its_sections_and_its_number(self):
+        self.ok("context", BOARD, "--agreements", "3")
+        self.github.board["body"] = self.github.board["body"].replace("\n", "\r\n")
+        self.ok("ask", BOARD, "--title", "Sort order", "--body", "b", "--recommend", "r")
+        body = self.github.board["body"]
+        self.assertIn("Agreements needed: 3\n", body)
+        for heading in ("Topic", "Context", "How to take part", "Open", "Decisions so far", "Waiting"):
+            self.assertEqual(body.count(f"## {heading}\n"), 1, heading)
+        self.assertNotIn("\r", body)
+
     def test_a_board_with_no_agreements_line_needs_two(self):
         self.assertNotIn("Agreements needed", self.github.board["body"])
         self.assertIn("Agreements needed: 2", self.ok("read", BOARD))
