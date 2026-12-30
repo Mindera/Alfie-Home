@@ -1281,12 +1281,10 @@ class ReadPoint(BareQuestion):
     def read_point_lines(self):
         return [line for line in self.github.board["body"].split("\n") if line.startswith("Read up to")]
 
-    def refused_after_the_read(self, *args):
-        sent = len(self.github.writes)
-        code, out, err = self.run_board(*args)
-        self.assertEqual(code, 2, out + err)
-        self.assertEqual(self.github.writes[sent:], [])
-        return err
+    def read(self):
+        out = self.ok("read", BOARD)
+        self.github.writes.clear()
+        return out
 
     def test_read_records_the_newest_comment_or_thumb_it_read(self):
         self.reply("Still yes", "percy-ng", at="2027-01-05T10:00:00Z")
@@ -1299,42 +1297,42 @@ class ReadPoint(BareQuestion):
         self.assertEqual(self.read_point_lines(), [f"Read up to {self.LATER}"])
 
     def test_settle_is_refused_over_a_team_reply_that_landed_after_the_read(self):
-        self.ok("read", BOARD)
+        self.read()
         self.reply("No: the header is cut at 8 KB", "percy-ng", at=self.LATER)
-        err = self.refused_after_the_read(*self.SETTLE)
+        err = self.refused(*self.SETTLE)
         self.assertIn("Q21 has 1 team reply newer than the last read of the board", err)
         self.assertIn(f"read {BOARD} Q21", err)
         self.assertIn("Nothing was posted", err)
 
     def test_settle_is_refused_over_a_team_thumb_that_landed_after_the_read(self):
-        self.ok("read", BOARD)
+        self.read()
         self.q21["reactions"] = thumbs("percy-ng", "passer-by", at=self.LATER)
-        self.assertIn("Q21 has 1 team 👍 newer than the last read", self.refused_after_the_read(*self.SETTLE))
+        self.assertIn("Q21 has 1 team 👍 newer than the last read", self.refused(*self.SETTLE))
 
     def test_reask_and_withdraw_are_refused_over_it_too(self):
-        self.ok("read", BOARD)
+        self.read()
         self.reply("withdraw", self.github.viewer, at=self.LATER)
-        self.assertIn("Q21 has 1 team reply newer", self.refused_after_the_read(*self.REASK))
-        self.assertIn("Q21 has 1 team reply newer", self.refused_after_the_read("withdraw", BOARD, "Q21"))
+        self.assertIn("Q21 has 1 team reply newer", self.refused(*self.REASK))
+        self.assertIn("Q21 has 1 team reply newer", self.refused("withdraw", BOARD, "Q21"))
 
     def test_a_team_comment_is_not_asked_over_a_reply_that_landed_after_the_read(self):
         comment = self.github.comment("The search should page too.", login="percy-ng", at=EARLIER)
-        self.ok("read", BOARD)
+        self.read()
         self.github.comment("Not the search, the wishlist", login="nhathoang-mindera", under=comment, at=self.LATER)
-        err = self.refused_after_the_read(*TeamComment.ASK, "--from", "C1")
+        err = self.refused(*TeamComment.ASK, "--from", "C1")
         self.assertIn("C1 has 1 team reply newer than the last read", err)
         self.assertIn(f"read {BOARD} --all", err)
 
     def test_the_next_read_shows_it_and_the_question_closes(self):
-        self.ok("read", BOARD)
+        self.read()
         self.reply("Yes, and cap it at 8 KB", "percy-ng", at=self.LATER)
-        self.refused_after_the_read(*self.SETTLE)
-        self.assertIn("Yes, and cap it at 8 KB", self.section(self.ok("read", BOARD), "Q21 "))
+        self.refused(*self.SETTLE)
+        self.assertIn("Yes, and cap it at 8 KB", self.section(self.read(), "Q21 "))
         self.assertIn("Posted reply in Q21", self.ok(*self.SETTLE))
 
     def test_a_later_reply_of_the_agent_or_an_outsider_or_in_another_thread_stops_nothing(self):
         q22 = self.github.ask(22, "Page size", at=EARLIER)
-        self.ok("read", BOARD)
+        self.read()
         self.reply("🤖 Fact: it is in the header today.", self.github.viewer, at=self.LATER)
         self.reply("Buy my coins", "passer-by", at=self.LATER, association="NONE")
         self.q21["reactions"] = thumbs("passer-by", at=self.LATER)
@@ -1345,6 +1343,32 @@ class ReadPoint(BareQuestion):
         self.reply("Yes, still", "percy-ng", at=self.LATER)
         self.assertIn("Posted reply in Q21", self.ok(*self.SETTLE))
         self.assertEqual(self.read_point_lines(), [])
+
+    def test_a_dry_run_shows_the_post_whatever_landed_after_the_read(self):
+        self.read()
+        self.reply("No: the header is cut at 8 KB", "percy-ng", at=self.LATER)
+        self.assertIn("--- would post reply in Q21 ---", self.ok("--dry-run", *self.SETTLE))
+        self.assertEqual(self.github.writes, [])
+
+    def a_board_ready_to_finish(self):
+        self.reply("🤖 ✅ Settled: In the response body.", self.github.viewer, at=EARLIER)
+        return self.github.comment("🤖 🏁 **Summary.** Every question is settled.", at=EARLIER)
+
+    def test_finish_is_refused_over_a_team_reply_that_landed_after_the_read(self):
+        summary = self.a_board_ready_to_finish()
+        self.read()
+        self.github.comment("Wait: Q21 breaks the proxy", login="percy-ng", under=summary, at=self.LATER)
+        err = self.refused("finish", BOARD)
+        self.assertIn("newer than the last read of the board", err)
+        self.assertIn(f"read {BOARD} --all", err)
+        self.read()
+        self.assertIn("Board closed as resolved.", self.ok("finish", BOARD))
+
+    def test_finish_is_refused_over_a_team_comment_that_landed_after_the_read(self):
+        self.a_board_ready_to_finish()
+        self.read()
+        self.github.comment("One more thing: the wishlist", login="percy-ng", at=self.LATER)
+        self.assertIn("newer than the last read of the board", self.refused("finish", BOARD))
 
 
 class Hiding(BareQuestion):
