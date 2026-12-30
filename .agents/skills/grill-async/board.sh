@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30e"
+STAMP="2026-12-30f"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -58,7 +58,8 @@ fact, propose, settle and reask are refused on a closed question.
 the issue's repo, or on Mindera/Alfie-Home for a Jira key or no ticket; --repo, from the driver
 only, overrides that. where and start stop when Discussions is off there or the ticket has an
 open board, and start links the ticket's closed boards in Context. start run again with the
-same arguments after a failure takes up the board it created and posts what is still missing.
+same arguments after a failure, before anything else changed the board, takes up the board it
+created and posts what is still missing.
 ask --from C<k> asks a team comment, named as read prints it, as a question; --backs is the
 answer that comment states, and counts its author once.
 withdraw works when the teammate who started the board, or the one whose comment became the
@@ -101,9 +102,15 @@ REPLIES_QUERY='query($id:ID!,$endCursor:String){node(id:$id){... on DiscussionCo
   id replies(first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{...C}}}}}
 '"$COMMENT_FIELDS"
 
+SHARED_JQ='
+def unix_lines: values |= gsub("\r\n"; "\n");
+def team_association: IN("OWNER", "MEMBER", "COLLABORATOR");
+def github_source: [capture("Source ticket: (?<repo>[\\w.-]+/[\\w.-]+)?#(?<n>[0-9]+)")][0];
+'
+
 # A page of the board becomes one base64 record per line, plus plain "more-..." and "thumb" lines.
-PAGE_JQ='
-def item: {id, url, body, createdAt, hidden: .isMinimized, login: (.author.login // "ghost"), assoc: .authorAssociation,
+PAGE_JQ="$SHARED_JQ"'
+def item: {id, url, body: (.body | unix_lines), createdAt, hidden: .isMinimized, login: (.author.login // "ghost"), assoc: .authorAssociation,
   thumbs: [.reactions.nodes[] | {login: (.user.login // "ghost"), at: .createdAt}],
   thumbsMore: .reactions.pageInfo.hasNextPage};
 def record: @json | @base64;
@@ -116,18 +123,13 @@ if .data.node then
 else
   .data.viewer.login as $viewer
   | (.data.repository.discussion // error("no such discussion"))
-  | ({type: "board", id, number, title, body: (.body // "" | gsub("\r\n"; "\n")), url, closed, stateReason, createdAt, editedAt: .lastEditedAt,
+  | ({type: "board", id, number, title, body: (.body | unix_lines), url, closed, stateReason, createdAt, editedAt: .lastEditedAt,
       startedBy: (.author.login // "ghost"), viewer: $viewer, repo: $ENV.GA_REPO} | record),
     (.comments.nodes[]
       | ((item + {type: "comment", replies: [.replies.nodes[] | item]}) | record),
         more_replies, thumb_logins, (.replies.nodes[] | thumb_logins)),
     (.comments.pageInfo | select(.hasNextPage) | "more-comments \(.endCursor)")
 end'
-
-SHARED_JQ='
-def team_association: IN("OWNER", "MEMBER", "COLLABORATOR");
-def github_source: [capture("Source ticket: (?<repo>[\\w.-]+/[\\w.-]+)?#(?<n>[0-9]+)")][0];
-'
 
 LIB_JQ="$SHARED_JQ
 def default_agreements: $DEFAULT_AGREEMENTS;
@@ -193,13 +195,13 @@ def model:
         else . end] as $threads
   | (reduce ($threads | map(select((.n or .summary) | not)) | sort_by(.createdAt))[] as $t ([];
       . + [$t + (if $t.mark == "team" then {c: ((map(select(.c)) | length) + 1), asked: ([$t | asked_as][0])} else {} end)])) as $others
-  | ($threads | map(select(.n))) as $asked
+  | ($threads | map(select(.n))) as $numbered
   | def origin($n):
       ($others | map(select(.asked.n == $n) | {login, at: .createdAt, backs: .asked.backs})[0])
-      // ($asked | map(select(.status == "reasked" and .n < $n and .successor == ($n | tostring)))[0]
+      // ($numbered | map(select(.status == "reasked" and .n < $n and .successor == ($n | tostring)))[0]
           | select(. != null) | origin(.n) | {login, at});
     {board: $board, lastRun: $lastRun,
-     questions: ($asked | map(. + {origin: [origin(.n)][0]}) | sort_by(.n)),
+     questions: ($numbered | map(. + {origin: [origin(.n)][0]}) | sort_by(.n)),
      threads: $threads,
      summary: ($threads | map(select(.summary)) | last),
      others: $others};
@@ -553,18 +555,19 @@ def start:
     def started_already:
       new_body as $body
       | $r.discussions.nodes
-      | map(select(.title == $title and (.closed | not) and (.body // "" | gsub("\r\n"; "\n") | strip) == $body))[0];
+      | map(select(.title == $title and (.closed | not) and (.body | unix_lines // "" | strip) == $body))[0];
     def link_from_the_ticket:
       (select(arg("SOURCE_REPO")) | "issue \(arg("SOURCE_REPO")) \(arg("SOURCE_N")) \("🤖 The team is grilling this ticket on a board: @@NEW_URL@@" | @base64)"),
       say("Board: @@NEW_URL@@");
-    if arg("MODE") == "find-board" then
+    (if arg("MODE") == "start" then started_already else null end) as $started
+    | if arg("MODE") == "find-board" then
       ($r.discussions.nodes | map(select(.title == $title and (.url | IN($known[]) | not)))[0].url) // empty
     elif $r.hasDiscussionsEnabled | not then
       refuse("Discussions is off for \($repo), so a board cannot start there. Nothing was created. Turn it on with:\n\n    gh api -X PATCH repos/\($repo) -F has_discussions=true\n\nThen start again. The script picks no other repo; only the driver names one, with --repo <name>.")
     elif $category == null then refuse("\($repo) has no General discussion category to hold the board.")
     elif arg("MODE") == "check" then $r.discussions.nodes[] | "known \(.url)"
-    elif arg("MODE") == "start" and started_already then
-      "adopt \(started_already.url)", say("Already on GitHub, not created again: the board."), link_from_the_ticket
+    elif $started then
+      "adopt \($started.url)", say("Already on GitHub, not created again: the board."), link_from_the_ticket
     elif $open then
       refuse("\($ticket) has an open board already: \($open.url)\nNothing was created. The driver advances that board, or abandons it first with --abandon \"<reason>\".")
     elif arg("MODE") == "where" then

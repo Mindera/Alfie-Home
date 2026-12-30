@@ -1,5 +1,5 @@
 # Tests the /grill-async board script against a saved copy of a real board, on the runner's gh and on the
-# oldest gh it supports, and checks that a change to the skill raised its version stamp. Never touches GitHub.
+# oldest gh it supports, and checks that a change to the skill raised its version stamp. No test touches GitHub.
 name: grill-async board script
 
 on:

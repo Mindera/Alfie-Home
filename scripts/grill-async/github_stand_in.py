@@ -201,7 +201,7 @@ class GitHub:
             created = {"id": "D_new", "number": 77, "title": variables["title"], "body": variables["body"],
                        "url": NEW_BOARD}
             return self._write({"write": "board", **variables},
-                               lambda: self._list_board(created, variables["repositoryId"]),
+                               lambda: self._add_board(created, variables["repositoryId"]),
                                lambda _: {"createDiscussion": {"discussion": created}})
         if "object(expression:" in query:
             if self.skill_check_fails:
@@ -234,7 +234,7 @@ class GitHub:
                                    "discussions": {"nodes": self.recent_discussions}}}
         return {"viewer": {"login": self.viewer}}
 
-    def _list_board(self, created, repository_id):
+    def _add_board(self, created, repository_id):
         repo = HOME if repository_id == self.repository["id"] else repository_id[len("R_"):]
         self.recent_discussions.insert(0, created)
         self.boards.setdefault(repo, []).append({**created, "closed": False, "stateReason": None,

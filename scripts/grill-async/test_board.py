@@ -539,6 +539,10 @@ class Agreements(BareQuestion):
             self.assertEqual(body.count(f"## {heading}\n"), 1, heading)
         self.assertNotIn("\r", body)
 
+    def test_a_question_saved_with_windows_line_endings_keeps_its_recommendation(self):
+        self.q21["body"] = self.q21["body"].replace("\n", "\r\n")
+        self.assertIn("  recommended:\n      The first way.\n", self.ok("read", BOARD, "Q21"))
+
     def test_a_board_with_no_agreements_line_needs_two(self):
         self.assertNotIn("Agreements needed", self.github.board["body"])
         self.assertIn("Agreements needed: 2", self.ok("read", BOARD))
@@ -1608,7 +1612,7 @@ class FailedPost(OpenBoard):
         self.github.writes.clear()
         err = self.refused("start", "--title", "paging the PDP", "--topic", "How the PDP pages.", "--context",
                            "Another session.", "--source", "Mindera/Alfie-Home#39")
-        self.assertIn(NEW_BOARD, err)
+        self.assertIn(f"has an open board already: {NEW_BOARD}", err)
 
     def test_a_board_that_was_lost_is_reported_not_posted(self):
         self.github.fail_next_write = "lost"
