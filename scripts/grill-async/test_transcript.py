@@ -86,6 +86,15 @@ class LockAndOpen(Transcript):
         self.assertIn("later runs only", err)
         self.assertFalse(os.path.exists(self.opened))
 
+    def test_a_teammate_whose_ssh_keys_github_does_not_give_is_named(self):
+        percy = self.teammate("percy-ng")
+        self.teammate("nhathoang-mindera")
+        self.github.keys_unlisted = {"nhathoang-mindera"}
+        out = self.locked()
+        self.assertIn("locked for 1 teammate: @percy-ng.", out)
+        self.assertIn("GitHub did not give their SSH keys, so they cannot open it: @nhathoang-mindera.", out)
+        self.assert_opens_for(percy)
+
     def test_a_login_without_write_access_is_not_in_the_key_list(self):
         self.teammate("percy-ng")
         reader = self.teammate("a-reader")
@@ -143,10 +152,17 @@ class NotSaved(Transcript):
         self.inherited_env = {"PATH": tools + os.pathsep + self.github.env["PATH"]}
         self.assertIn("age: disk full", self.assert_not_saved())
 
-    def test_a_key_list_github_does_not_give_saves_nothing(self):
+    def test_a_write_access_list_github_does_not_give_saves_nothing(self):
         self.teammate("percy-ng")
         self.github.collaborators_unlisted = True
-        self.assert_not_saved()
+        self.assertIn("GitHub did not list who has write access on Mindera/Alfie-Home", self.assert_not_saved())
+
+    def test_ssh_keys_github_does_not_give_save_nothing_and_say_so(self):
+        self.teammate("percy-ng")
+        self.github.keys_unlisted = {"percy-ng", "nhathoang-mindera"}
+        err = self.assert_not_saved()
+        self.assertIn("GitHub did not give the SSH keys of @nhathoang-mindera, @percy-ng", err)
+        self.assertNotIn("has an ssh-ed25519 or ssh-rsa key", err)
 
     def assert_refused_inside(self, folder):
         self.teammate("percy-ng")

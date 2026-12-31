@@ -1105,7 +1105,7 @@ not_saved() {
 }
 
 lock_transcript() {
-  local file=$1 name logins login keys locked=() keyless=()
+  local file=$1 name logins login keys locked=() keyless=() unread=()
   [ -f "$file" ] || die 2 "lock takes the transcript file to lock, and \"$file\" is no file."
   [ -n "${GA_TO:-}" ] || die 2 "lock needs --to <folder>, the folder the job uploads. See board.sh --help."
   TO=$GA_TO
@@ -1120,7 +1120,7 @@ lock_transcript() {
   for login in $(sort <<<"$logins"); do
     if ! keys=$(gh api "users/$login/keys" --paginate \
       --jq '.[].key | select(test("^ssh-(ed25519|rsa) "))' 2>/dev/null </dev/null); then
-      echo "Warning: GitHub did not give the SSH keys of @$login, so the transcript is not locked for them." >&2
+      unread+=("@$login")
     elif [ -n "$keys" ]; then
       echo "$keys" >>"$WORK/recipients"
       locked+=("@$login")
@@ -1128,6 +1128,8 @@ lock_transcript() {
       keyless+=("@$login")
     fi
   done
+  [ ${#locked[@]} -gt 0 ] || [ ${#unread[@]} -eq 0 ] ||
+    not_saved "GitHub did not give the SSH keys of $(listed "${unread[@]}"), and no other teammate with write access on $GA_REPO has a key to lock it for."
   [ ${#locked[@]} -gt 0 ] || not_saved "no teammate with write access on $GA_REPO has an $KEY_TYPES key on GitHub."
   age -R "$WORK/recipients" -o "$WORK/locked" "$file" 2>"$WORK/error" </dev/null ||
     not_saved "age could not lock it. $(cat "$WORK/error")"
@@ -1135,6 +1137,7 @@ lock_transcript() {
   mv "$WORK/locked" "$TO/$name" || not_saved "the locked file could not be moved there."
   echo "Transcript locked for ${#locked[@]} teammate$([ ${#locked[@]} -eq 1 ] || echo s): $(listed "${locked[@]}")."
   [ ${#keyless[@]} -eq 0 ] || echo "No $KEY_TYPES key on GitHub, so they cannot open it: $(listed "${keyless[@]}")."
+  [ ${#unread[@]} -eq 0 ] || echo "GitHub did not give their SSH keys, so they cannot open it: $(listed "${unread[@]}")."
   echo "Locked file: $TO/$name"
   echo "Upload it as the artifact $ARTIFACT, kept $KEEP_DAYS days."
 }

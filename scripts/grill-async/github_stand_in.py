@@ -72,6 +72,7 @@ class GitHub:
         self.ssh_keys = {}
         self.artifacts = {}
         self.collaborators_unlisted = False
+        self.keys_unlisted = set()
         self.artifacts_unlisted = False
         self.rest_calls = []
         self.issue_comments = []
@@ -280,6 +281,8 @@ class GitHub:
                                                      "pull": True}}
                     for login, level in self.permissions.items()]
         keys = re.fullmatch(r"/users/([^/]+)/keys", path)
+        if keys and keys.group(1) in self.keys_unlisted:
+            return None
         if keys:
             return [{"id": i, "key": key} for i, key in enumerate(self.ssh_keys.get(keys.group(1), []))]
         run = re.fullmatch(r"/repos/([^/]+/[^/]+)/actions/runs/(\d+)/artifacts", path)
