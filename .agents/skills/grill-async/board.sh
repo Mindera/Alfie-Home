@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 # The board script of /grill-async: every fixed step on a board, one GitHub Discussion.
-# Needs only `gh`. All JSON work rides on `gh --jq`, so the script holds no other tool.
+# Needs only `gh`; lock and transcript also need `age`, and transcript `ssh-keygen`. All JSON work rides on `gh --jq`.
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30g"
+STAMP="2026-12-31d"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
 HIDE_AFTER_ROUNDS=3
 THUMBS_READ=20
 ENV_CHUNK=100000
+ARTIFACT="grill-async-transcript"
+KEEP_DAYS=90
+KEY_TYPES="ssh-ed25519 or ssh-rsa"
+KEYS_PAGE="https://github.com/settings/keys"
 
 unset ${!GA_@}
 
@@ -35,6 +39,8 @@ Usage: board.sh --stamp <version stamp> [--dry-run] [--dev] <command> ...
   close <board>
   finish <board> [--docs-to-write <text>] [--ticket-text <text>] [--follow-up "<repo>: <ticket>"]...
         [--next-step <text>] [--map-line <the decision in one line>]
+  lock <board> <transcript file> --to <folder>
+  transcript <run> [--key <SSH private key>] [--to <file>]
 
 <board> is a discussion URL or <owner/repo>#<number>. A question is named by its number, Q7.
 A text value of @<path> is read from that file. --dry-run shows each post without sending it.
@@ -77,6 +83,19 @@ the glossary terms and ADRs still to write, the source ticket's title or descrip
 now wrong, each agreed follow-up ticket with its repo, the next step. It creates and edits
 nothing else. A wayfinder source ticket is also closed, and --map-line, needed for it, is added
 with the ticket's link to the map's Decisions so far.
+lock is the job's step, not the agent's: it locks a run's saved session with age for the GitHub
+SSH keys of every teammate with write access on the board's repo, and writes the locked file
+alone to --to, the folder the job uploads as the artifact $ARTIFACT, and refuses a
+folder that already holds anything. It takes $KEY_TYPES keys and skips the
+other types. With no such key at all, when GitHub does not give the keys, or when the
+locking fails, it says "Transcript not saved", leaves nothing in that folder and exits 1. A
+call it refuses says "Transcript not saved" too, and exits 2.
+transcript downloads that artifact of a run and unlocks it with your SSH key: --key, else
+~/.ssh/id_ed25519 and ~/.ssh/id_rsa. <run> is the run's URL or <owner/repo>#<run id>. It writes
+the transcript to --to, else to a file in this folder, never over a file that is there, and
+posts nothing. A key that was not on your GitHub account when the run saved the transcript does
+not open it: add one at $KEYS_PAGE, which works for later runs only. An
+artifact is kept $KEEP_DAYS days, and then the transcript is gone. Both commands need age.
 --stamp takes the version stamp written in SKILL.md, beside this script.
 Every command first compares this folder with origin/main of Mindera/Alfie-Home and stops when
 they differ. --dev lets a differing folder run, to try a skill change before it merges.
@@ -1077,6 +1096,126 @@ run() {
   done <<<"$plan"
 }
 
+listed() {
+  local list
+  list=$(printf '%s, ' "$@")
+  echo "${list%, }"
+}
+
+not_saved() {
+  die 1 "Transcript not saved: $1 Nothing was put in $TO for an upload. The board work stands."
+}
+
+not_locked() {
+  die 2 "Transcript not saved: $1 Nothing was locked."
+}
+
+lock_transcript() {
+  local file=$1 name held logins login keys locked=() keyless=() unread=()
+  [ -f "$file" ] || not_locked "lock takes the transcript file to lock, and \"$file\" is no file."
+  [ -n "${GA_TO:-}" ] || not_locked "lock needs --to <folder>, the folder the job uploads. See board.sh --help."
+  TO=$GA_TO
+  mkdir -p "$TO" || die 1 "The folder $TO could not be made."
+  [[ $(cd "$(dirname "$file")" && pwd -P)/ != "$(cd "$TO" && pwd -P)"/* ]] ||
+    not_locked "$file is inside $TO, the folder that is uploaded, and nothing unlocked may be there. Keep the transcript elsewhere."
+  held=$(ls -A "$TO" | sed -n 1p)
+  [ -z "$held" ] ||
+    not_locked "$TO already holds $held, and everything in that folder is uploaded. Give lock an empty folder."
+  command -v age >/dev/null || not_saved "age is not installed."
+  logins=$(gh api "repos/$GA_REPO/collaborators" --paginate --jq '.[] | select(.permissions.push) | .login' \
+    2>"$WORK/error" </dev/null) ||
+    not_saved "GitHub did not list who has write access on $GA_REPO. $(cat "$WORK/error")"
+  : >"$WORK/recipients"
+  for login in $(sort <<<"$logins"); do
+    if ! keys=$(gh api "users/$login/keys" --paginate \
+      --jq '.[].key | select(test("^ssh-(ed25519|rsa) "))' 2>/dev/null </dev/null); then
+      unread+=("@$login")
+    elif [ -n "$keys" ]; then
+      echo "$keys" >>"$WORK/recipients"
+      locked+=("@$login")
+    else
+      keyless+=("@$login")
+    fi
+  done
+  [ ${#locked[@]} -gt 0 ] || [ ${#unread[@]} -eq 0 ] ||
+    not_saved "GitHub did not give the SSH keys of $(listed "${unread[@]}"), and no other teammate with write access on $GA_REPO has a key to lock it for."
+  [ ${#locked[@]} -gt 0 ] || not_saved "no teammate with write access on $GA_REPO has an $KEY_TYPES key on GitHub."
+  age -R "$WORK/recipients" -o "$WORK/locked" "$file" 2>"$WORK/error" </dev/null ||
+    not_saved "age could not lock it. $(cat "$WORK/error")"
+  name=$(basename "$file").age
+  mv "$WORK/locked" "$TO/$name" || not_saved "the locked file could not be moved there."
+  echo "Transcript locked for ${#locked[@]} teammate$([ ${#locked[@]} -eq 1 ] || echo s): $(listed "${locked[@]}")."
+  [ ${#keyless[@]} -eq 0 ] || echo "No $KEY_TYPES key on GitHub, so they cannot open it: $(listed "${keyless[@]}")."
+  [ ${#unread[@]} -eq 0 ] || echo "GitHub did not give their SSH keys, so they cannot open it: $(listed "${unread[@]}")."
+  echo "Locked file: $TO/$name"
+  echo "Upload it as the artifact $ARTIFACT, kept $KEEP_DAYS days."
+}
+
+key_fix() {
+  echo "The fix is to add an $KEY_TYPES key of yours on GitHub, at $KEYS_PAGE. It works for later runs only: this transcript stays closed to that key."
+}
+
+closed_to_key() {
+  die 2 "${1:+$1 }Your SSH key, $(listed "${keys[@]}"), is not among the keys the transcript of $run was locked for: the $KEY_TYPES keys that teammates with write access on $GA_REPO had on GitHub when the run saved it. $(key_fix) With another key that was on GitHub then, pass it as --key <SSH private key>."
+}
+
+open_transcript() {
+  local run="$GA_REPO run $RUN" kept locked key kind keys=() identities=() unusable=() to
+  [ ! -d "${GA_TO:-}" ] ||
+    die 2 "--to takes the file to write the transcript to, and \"$GA_TO\" is a folder. Name a file in it. Nothing was downloaded."
+  [ -z "${GA_KEY:-}" ] || [ -f "$GA_KEY" ] || die 2 "--key takes your SSH private key, and \"$GA_KEY\" is no file."
+  kept=$(GA_NAME="$ARTIFACT" gh api "repos/$GA_REPO/actions/runs/$RUN/artifacts" --paginate \
+    --jq '.artifacts[] | select(.name == $ENV.GA_NAME) | if .expired then "gone" else "kept" end' \
+    2>"$WORK/error" </dev/null) || die 1 "GitHub could not read $run. $(cat "$WORK/error")"
+  if [ -z "$kept" ]; then
+    die 2 "$run has no transcript. Its summary page says \"transcript not saved\" when the save failed. A transcript is also kept $KEEP_DAYS days only: after that it is gone for good."
+  elif ! grep -q kept <<<"$kept"; then
+    die 2 "The transcript of $run is gone: a transcript is kept $KEEP_DAYS days, and they have passed."
+  fi
+  if [ -n "${GA_KEY:-}" ]; then
+    keys=("$GA_KEY")
+  else
+    for key in "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_rsa"; do
+      [ ! -f "$key" ] || keys+=("$key")
+    done
+    [ ${#keys[@]} -gt 0 ] ||
+      die 2 "No SSH key at ~/.ssh/id_ed25519 or ~/.ssh/id_rsa. Name yours with --key <SSH private key>: the transcript of $run opens with a key that was on your GitHub account when the run saved it. With no such key, it cannot be opened. $(key_fix)"
+  fi
+  for key in "${keys[@]}"; do
+    kind=$(ssh-keygen -y -P "" -f "$key" 2>/dev/null </dev/null | sed -n '1s/ .*//p') || true
+    case $kind in
+      "" | ssh-ed25519 | ssh-rsa) identities+=(-i "$key") ;;
+      *) unusable+=("$key is an $kind key") ;;
+    esac
+  done
+  [ ${#identities[@]} -gt 0 ] || closed_to_key "$(listed "${unusable[@]}")."
+  command -v age >/dev/null || die 1 "transcript needs age, and it is not installed. Install it, with \`brew install age\` on a Mac."
+  gh run download "$RUN" -R "$GA_REPO" -n "$ARTIFACT" -D "$WORK/artifact" >/dev/null 2>"$WORK/error" </dev/null ||
+    die 1 "GitHub could not download the transcript of $run. $(cat "$WORK/error")"
+  locked=$(find "$WORK/artifact" -type f -name '*.age' | sed -n 1p)
+  [ -n "$locked" ] || die 1 "The artifact $ARTIFACT of $run holds no locked transcript."
+  to=$(basename "$locked")
+  to=${GA_TO:-grill-async-$RUN-${to%.age}}
+  [ ! -e "$to" ] || die 2 "$to is already there, and transcript overwrites nothing. Move it away or name another file with --to."
+  umask 077
+  if ! age -d "${identities[@]}" -o "$WORK/open" "$locked" 2>"$WORK/error"; then
+    grep -q "no identity matched" "$WORK/error" ||
+      die 1 "age could not unlock the transcript of $run with $(listed "${keys[@]}"). $(cat "$WORK/error")"
+    closed_to_key
+  fi
+  mv "$WORK/open" "$to" || die 1 "The unlocked transcript could not be written to $to."
+  echo "Transcript of $run, unlocked: $to"
+}
+
+parse_run() {
+  local ref=${1:-}
+  if [[ $ref =~ ^https://[^/]+/([^/]+)/([^/]+)/actions/runs/([0-9]+) ]] || [[ $ref =~ ^([^/#]+)/([^/#]+)#([0-9]+)$ ]]; then
+    GA_REPO="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" RUN=${BASH_REMATCH[3]}
+  else
+    die 2 "Name the run by its URL, https://github.com/<owner>/<repo>/actions/runs/<id>, or as <owner/repo>#<run id>."
+  fi
+}
+
 text_value() {
   if [[ $1 == @* && -f ${1#@} ]]; then cat "${1#@}"; else printf %s "$1"; fi
 }
@@ -1093,6 +1232,8 @@ options_of() {
     summary) echo "--intro" ;;
     context) echo "--topic --context --waiting --agreements" ;;
     finish) echo "--docs-to-write --ticket-text --follow-up --next-step --map-line" ;;
+    lock) echo "--to" ;;
+    transcript) echo "--key --to" ;;
   esac
 }
 
@@ -1164,7 +1305,7 @@ SKILL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 [ "$GIVEN_STAMP" = "$STAMP" ] ||
   die 2 "Load the skill again: this command did not carry the current version stamp of /grill-async. Read $SKILL_DIR/SKILL.md in full, follow it, and pass the stamp it names as --stamp. Nothing was read or posted."
 case $COMMAND in
-  read | where | start | ask | fact | propose | settle | reask | reopen | withdraw | summary | context | close | finish) ;;
+  read | where | start | ask | fact | propose | settle | reask | reopen | withdraw | summary | context | close | finish | lock | transcript) ;;
   *)
     usage >&2
     exit 2
@@ -1184,6 +1325,20 @@ if [ "$COMMAND" = read ]; then
 fi
 [[ ${GA_AGREEMENTS-1} =~ ^[1-9][0-9]*$ ]] || die 2 "--agreements takes a whole number from 1 up."
 stop_when_stale
+
+if [ "$COMMAND" = transcript ]; then
+  [ ${#POSITIONAL[@]} -le 1 ] || die 2 "transcript takes one run. See board.sh --help."
+  parse_run "${POSITIONAL[0]:-}"
+  open_transcript
+  exit 0
+fi
+
+if [ "$COMMAND" = lock ]; then
+  parse_board "${POSITIONAL[0]:-}"
+  [ ${#POSITIONAL[@]} -eq 2 ] || die 2 "lock takes <board> <transcript file> --to <folder>. See board.sh --help."
+  lock_transcript "${POSITIONAL[1]}"
+  exit 0
+fi
 
 if [ "$COMMAND" = start ] || [ "$COMMAND" = where ]; then
   [ ${#POSITIONAL[@]} -eq 0 ] ||
