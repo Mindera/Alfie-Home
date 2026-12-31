@@ -4,7 +4,7 @@
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-30g"
+STAMP="2026-12-30h"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
