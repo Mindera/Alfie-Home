@@ -1183,6 +1183,7 @@ open_transcript() {
     die 1 "GitHub could not download the transcript of $run. $(cat "$WORK/error")"
   locked=$(find "$WORK/artifact" -type f -name '*.age' | sed -n 1p)
   [ -n "$locked" ] || die 1 "The artifact $ARTIFACT of $run holds no locked transcript."
+  umask 077
   if ! age -d "${identities[@]}" -o "$WORK/open" "$locked" 2>"$WORK/error"; then
     grep -q "no identity matched" "$WORK/error" ||
       die 1 "age could not unlock the transcript of $run with $(listed "${keys[@]}"). $(cat "$WORK/error")"

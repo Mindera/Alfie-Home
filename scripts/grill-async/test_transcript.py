@@ -1,5 +1,6 @@
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -42,6 +43,11 @@ class Transcript(BoardTest):
         out = self.ok("lock", BOARD, self.session, "--to", self.upload)
         self.github.artifact(REPO, 4242, self.upload)
         return out
+
+    def locked_for_percy(self):
+        percy = self.teammate("percy-ng")
+        self.locked()
+        return percy
 
     def open_with(self, key):
         return self.run_board("transcript", RUN, "--key", key, "--to", self.opened)
@@ -140,6 +146,29 @@ class LockAndOpen(Transcript):
         with open(self.opened) as file:
             self.assertEqual(file.read(), SESSION)
 
+    def test_a_run_is_also_named_by_repo_and_id(self):
+        percy = self.teammate("percy-ng")
+        self.locked()
+        self.ok("transcript", "Mindera/Alfie-Home#4242", "--key", percy, "--to", self.opened)
+        with open(self.opened) as file:
+            self.assertEqual(file.read(), SESSION)
+
+    def test_the_opened_transcript_is_readable_by_its_owner_alone(self):
+        percy = self.teammate("percy-ng")
+        self.locked()
+        self.assert_opens_for(percy)
+        self.assertEqual(stat.S_IMODE(os.stat(self.opened).st_mode), 0o600)
+
+    def test_every_page_of_the_write_access_list_is_locked_for(self):
+        self.teammate("percy-ng")
+        nhat = self.teammate("nhathoang-mindera")
+        self.github.permissions["zoe-last"] = "write"
+        zoe = self.teammate("zoe-last")
+        self.github.page_size = 1
+        self.assertIn("locked for 3 teammates: @nhathoang-mindera, @percy-ng, @zoe-last.", self.locked())
+        self.assert_opens_for(nhat)
+        self.assert_opens_for(zoe)
+
     def test_opening_a_transcript_posts_nothing(self):
         percy = self.teammate("percy-ng")
         self.locked()
@@ -222,7 +251,7 @@ class Gone(Transcript):
         return err
 
     def test_an_artifact_past_its_90_days_is_gone(self):
-        self.github.artifact(REPO, 4242)
+        self.github.artifact(REPO, 4242, expired=True)
         self.assertIn("have passed", self.assert_gone())
 
     def test_a_run_with_no_transcript_says_so(self):
@@ -233,6 +262,66 @@ class Gone(Transcript):
         self.github.artifacts_unlisted = True
         code, out, err = self.open_with(self.ssh_key("percy-ng")[0])
         self.assertEqual(code, 1, out + err)
+        self.assertIn("GitHub could not read Mindera/Alfie-Home run 4242", err)
+
+    def test_a_transcript_github_does_not_hand_over_fails(self):
+        percy = self.teammate("percy-ng")
+        self.locked()
+        self.github.downloads_fail = True
+        code, out, err = self.open_with(percy)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("GitHub could not download the transcript of Mindera/Alfie-Home run 4242", err)
+        self.assertFalse(os.path.exists(self.opened))
+
+    def test_an_artifact_without_a_locked_file_fails(self):
+        self.github.artifact(REPO, 4242, os.path.dirname(self.session))
+        code, out, err = self.open_with(self.ssh_key("percy-ng")[0])
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("holds no locked transcript", err)
+        self.assertFalse(os.path.exists(self.opened))
+
+
+class Refused(Transcript):
+    def test_a_run_named_any_other_way_is_refused(self):
+        for run in ("4242", "Mindera/Alfie-Home", "https://github.com/Mindera/Alfie-Home/pull/53"):
+            self.assertIn("Name the run by its URL", self.refused("transcript", run, "--to", self.opened))
+        self.assertEqual(self.github.rest_calls, [])
+
+    def test_no_ssh_key_to_open_with_is_refused(self):
+        self.locked_for_percy()
+        err = self.refused("transcript", RUN, "--to", self.opened)
+        self.assertIn("No SSH key at ~/.ssh/id_ed25519 or ~/.ssh/id_rsa", err)
+        self.assertIn("--key <SSH private key>", err)
+
+    def test_a_key_that_is_no_file_is_refused(self):
+        self.locked_for_percy()
+        self.assertIn("is no file", self.refused("transcript", RUN, "--key", os.path.join(self.dir, "none")))
+
+
+class WithoutAge(Transcript):
+    def setUp(self):
+        super().setUp()
+        self.percy = self.locked_for_percy()
+        shutil.rmtree(self.upload)
+        tools = os.path.join(self.dir, "tools")
+        os.mkdir(tools)
+        for folder in reversed(self.github.env["PATH"].split(os.pathsep)):
+            for name in os.listdir(folder) if os.path.isdir(folder) else ():
+                if name != "age":
+                    link = os.path.join(tools, name)
+                    if os.path.lexists(link):
+                        os.remove(link)
+                    os.symlink(os.path.join(folder, name), link)
+        self.inherited_env = {"PATH": tools}
+
+    def test_lock_saves_nothing(self):
+        self.assertIn("age is not installed", self.assert_not_saved())
+
+    def test_transcript_fails_and_names_age(self):
+        code, out, err = self.open_with(self.percy)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("transcript needs age, and it is not installed", err)
+        self.assertFalse(os.path.exists(self.opened))
 
 
 class Help(Transcript):
