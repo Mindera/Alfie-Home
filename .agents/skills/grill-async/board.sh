@@ -1110,7 +1110,7 @@ lock_transcript() {
   [ -n "${GA_TO:-}" ] || die 2 "lock needs --to <folder>, the folder the job uploads. See board.sh --help."
   TO=$GA_TO
   mkdir -p "$TO" || die 1 "The folder $TO could not be made."
-  [[ $(cd "$(dirname "$file")" && pwd -P)/ != $(cd "$TO" && pwd -P)/* ]] ||
+  [[ $(cd "$(dirname "$file")" && pwd -P)/ != "$(cd "$TO" && pwd -P)"/* ]] ||
     die 2 "$file is inside $TO, the folder that is uploaded, and nothing unlocked may be there. Keep the transcript elsewhere. Nothing was locked."
   command -v age >/dev/null || not_saved "age is not installed."
   logins=$(gh api "repos/$GA_REPO/collaborators" --paginate --jq '.[] | select(.permissions.push) | .login' \

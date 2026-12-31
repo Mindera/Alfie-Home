@@ -148,11 +148,21 @@ class NotSaved(Transcript):
         self.github.collaborators_unlisted = True
         self.assert_not_saved()
 
-    def test_a_transcript_inside_the_upload_folder_is_refused(self):
+    def assert_refused_inside(self, folder):
         self.teammate("percy-ng")
-        code, out, err = self.run_board("lock", BOARD, self.session, "--to", os.path.dirname(self.session))
+        code, out, err = self.run_board("lock", BOARD, os.path.join(folder, "session.jsonl"), "--to", folder)
         self.assertEqual(code, 2, out + err)
-        self.assertEqual(os.listdir(os.path.dirname(self.session)), ["session.jsonl"])
+        self.assertIn("nothing unlocked may be there", err)
+        self.assertEqual(os.listdir(folder), ["session.jsonl"])
+
+    def test_a_transcript_inside_the_upload_folder_is_refused(self):
+        self.assert_refused_inside(os.path.dirname(self.session))
+
+    def test_a_transcript_inside_an_upload_folder_named_like_a_pattern_is_refused(self):
+        folder = os.path.join(self.dir, "a[1] *?")
+        os.mkdir(folder)
+        shutil.copy(self.session, folder)
+        self.assert_refused_inside(folder)
 
 
 class Gone(Transcript):
