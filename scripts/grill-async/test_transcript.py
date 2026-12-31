@@ -1,0 +1,193 @@
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from test_board import BOARD, BoardTest
+
+REPO = "Mindera/Alfie-Home"
+RUN = "https://github.com/Mindera/Alfie-Home/actions/runs/4242"
+SESSION = '{"type":"assistant","text":"private code: let secret = 42"}\n{"type":"result","input_tokens":77000}\n'
+
+
+class Transcript(BoardTest):
+    def setUp(self):
+        super().setUp()
+        self.dir = tempfile.mkdtemp(prefix="transcript")
+        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
+        self.session = os.path.join(self.dir, "session", "session.jsonl")
+        self.upload = os.path.join(self.dir, "upload")
+        self.opened = os.path.join(self.dir, "opened.jsonl")
+        os.makedirs(os.path.dirname(self.session))
+        with open(self.session, "w") as file:
+            file.write(SESSION)
+        self.github.permissions = {"percy-ng": "write", "nhathoang-mindera": "admin", "a-reader": "read"}
+
+    def ssh_key(self, name, kind="ed25519"):
+        path = os.path.join(self.dir, name)
+        subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-C", name, "-f", path], check=True)
+        with open(path + ".pub") as public:
+            return path, public.read().strip()
+
+    def teammate(self, login, kind="ed25519"):
+        path, public = self.ssh_key(login, kind)
+        self.github.ssh_keys[login] = [public]
+        return path
+
+    def lock(self):
+        return self.run_board("lock", BOARD, self.session, "--to", self.upload)
+
+    def locked(self):
+        out = self.ok("lock", BOARD, self.session, "--to", self.upload)
+        self.github.artifact(REPO, 4242, self.upload)
+        return out
+
+    def open_with(self, key):
+        return self.run_board("transcript", RUN, "--key", key, "--to", self.opened)
+
+    def uploaded(self):
+        return sorted(os.listdir(self.upload)) if os.path.isdir(self.upload) else []
+
+    def assert_opens_for(self, key):
+        code, out, err = self.open_with(key)
+        self.assertEqual(code, 0, out + err)
+        with open(self.opened) as file:
+            self.assertEqual(file.read(), SESSION)
+
+    def assert_not_saved(self):
+        code, out, err = self.lock()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("transcript not saved", err.lower())
+        self.assertEqual(self.uploaded(), [])
+        return err
+
+
+class LockAndOpen(Transcript):
+    def test_a_locked_transcript_opens_again_with_a_teammates_ssh_key(self):
+        percy = self.teammate("percy-ng")
+        nhat = self.teammate("nhathoang-mindera")
+        out = self.locked()
+        self.assertIn("@nhathoang-mindera, @percy-ng", out)
+        self.assertEqual(self.uploaded(), ["session.jsonl.age"])
+        with open(os.path.join(self.upload, "session.jsonl.age"), "rb") as file:
+            self.assertNotIn(b"secret", file.read())
+        self.assert_opens_for(percy)
+        self.assert_opens_for(nhat)
+
+    def test_a_teammate_whose_key_was_not_in_the_list_is_told_the_fix(self):
+        self.teammate("percy-ng")
+        self.locked()
+        late, _ = self.ssh_key("joined-later")
+        code, out, err = self.open_with(late)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("not among the keys", err)
+        self.assertIn("https://github.com/settings/keys", err)
+        self.assertIn("later runs only", err)
+        self.assertFalse(os.path.exists(self.opened))
+
+    def test_a_login_without_write_access_is_not_in_the_key_list(self):
+        self.teammate("percy-ng")
+        reader = self.teammate("a-reader")
+        out = self.locked()
+        self.assertIn("locked for 1 teammate: @percy-ng.", out)
+        self.assertNotIn("a-reader", out)
+        code, out, err = self.open_with(reader)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("not among the keys", err)
+
+    def test_an_unsupported_key_type_is_skipped(self):
+        rsa = self.teammate("percy-ng", "rsa")
+        ecdsa = self.teammate("nhathoang-mindera", "ecdsa")
+        out = self.locked()
+        self.assertIn("locked for 1 teammate: @percy-ng.", out)
+        self.assertIn("No ssh-ed25519 or ssh-rsa key on GitHub, so they cannot open it: @nhathoang-mindera.", out)
+        code, out, err = self.open_with(ecdsa)
+        self.assertNotEqual(code, 0, out + err)
+        self.assertFalse(os.path.exists(self.opened))
+        self.assert_opens_for(rsa)
+
+    def test_the_callers_own_ssh_key_is_used_when_none_is_named(self):
+        percy = self.teammate("percy-ng")
+        self.locked()
+        os.mkdir(os.path.join(self.github.dir, ".ssh"))
+        shutil.copy(percy, os.path.join(self.github.dir, ".ssh", "id_ed25519"))
+        out = self.ok("transcript", RUN, "--to", self.opened)
+        self.assertIn(self.opened, out)
+        with open(self.opened) as file:
+            self.assertEqual(file.read(), SESSION)
+
+    def test_opening_a_transcript_posts_nothing(self):
+        percy = self.teammate("percy-ng")
+        self.locked()
+        self.github.rest_calls.clear()
+        self.assert_opens_for(percy)
+        self.assertEqual(self.github.writes, [])
+        self.assertEqual(self.github.other_requests, [])
+        self.assertEqual({method for method, path in self.github.rest_calls}, {"GET"})
+
+
+class NotSaved(Transcript):
+    def test_no_usable_key_at_all_saves_nothing(self):
+        self.teammate("percy-ng", "ecdsa")
+        self.assertIn("ssh-ed25519 or ssh-rsa", self.assert_not_saved())
+
+    def test_a_failed_encryption_leaves_no_unlocked_file_to_upload(self):
+        self.teammate("percy-ng")
+        tools = os.path.join(self.dir, "tools")
+        os.mkdir(tools)
+        with open(os.path.join(tools, "age"), "w") as age:
+            age.write('#!/bin/sh\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\n'
+                      'cp "$1" "$out"\necho "age: disk full" >&2\nexit 1\n')
+        os.chmod(os.path.join(tools, "age"), 0o755)
+        self.inherited_env = {"PATH": tools + os.pathsep + self.github.env["PATH"]}
+        self.assertIn("age: disk full", self.assert_not_saved())
+
+    def test_a_key_list_github_does_not_give_saves_nothing(self):
+        self.teammate("percy-ng")
+        self.github.collaborators_unlisted = True
+        self.assert_not_saved()
+
+    def test_a_transcript_inside_the_upload_folder_is_refused(self):
+        self.teammate("percy-ng")
+        code, out, err = self.run_board("lock", BOARD, self.session, "--to", os.path.dirname(self.session))
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(os.listdir(os.path.dirname(self.session)), ["session.jsonl"])
+
+
+class Gone(Transcript):
+    def assert_gone(self):
+        key, _ = self.ssh_key("percy-ng")
+        code, out, err = self.open_with(key)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("90 days", err)
+        self.assertFalse(os.path.exists(self.opened))
+        return err
+
+    def test_an_artifact_past_its_90_days_is_gone(self):
+        self.github.artifact(REPO, 4242)
+        self.assertIn("have passed", self.assert_gone())
+
+    def test_a_run_with_no_transcript_says_so(self):
+        self.github.artifact(REPO, 4242, self.dir, name="something-else")
+        self.assertIn("transcript not saved", self.assert_gone())
+
+    def test_a_run_github_cannot_read_fails(self):
+        self.github.artifacts_unlisted = True
+        code, out, err = self.open_with(self.ssh_key("percy-ng")[0])
+        self.assertEqual(code, 1, out + err)
+
+
+class Help(Transcript):
+    def test_the_help_describes_lock_and_transcript(self):
+        code, out, err = self.run_unstamped("--help")
+        self.assertEqual(code, 0, err)
+        self.assertIn("lock <board> <transcript file> --to <folder>", out)
+        self.assertIn("transcript <run> [--key <SSH private key>] [--to <file>]", out)
+        self.assertIn("90 days", out)
+        self.assertIn("posts nothing", out)
+        self.assertEqual(self.github.requests, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

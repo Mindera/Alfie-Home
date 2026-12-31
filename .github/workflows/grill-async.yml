@@ -22,6 +22,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install age, which locks and unlocks a transcript
+        run: sudo apt-get update && sudo apt-get install --yes age
       - run: python3 -m unittest discover -s scripts/grill-async
       - name: The version stamp is raised when a skill file changed
         if: github.event_name == 'pull_request'
@@ -39,6 +41,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Install age, which locks and unlocks a transcript
+        run: sudo apt-get update && sudo apt-get install --yes age
       - name: Put the oldest supported gh first on PATH
         run: |
           archive="gh_${OLDEST_GH}_linux_amd64"

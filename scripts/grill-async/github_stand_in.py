@@ -3,6 +3,7 @@
 The real `gh` talks to it: GH_HOST=github.localhost makes gh use plain HTTP, and the
 http_unix_socket setting sends that HTTP to this server.
 """
+import io
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import shutil
 import socketserver
 import tempfile
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler
 
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "alfie-home-19.json")
@@ -19,6 +21,7 @@ HOME = "Mindera/Alfie-Home"
 ISSUE_COMMENT = "https://github.com/Mindera/Alfie-Home/issues/39#issuecomment-1"
 NEW_BOARD = "https://github.com/Mindera/Alfie-Home/discussions/77"
 MAIN_FOLDER = "main:.agents/skills/grill-async"
+TRANSCRIPT_ARTIFACT = "grill-async-transcript"
 FOLDER_QUERY_LEVELS = 2
 
 
@@ -66,6 +69,11 @@ class GitHub:
         self.repository = saved["repository"]
         self.board = self.repository["discussion"]
         self.permissions = {}
+        self.ssh_keys = {}
+        self.artifacts = {}
+        self.collaborators_unlisted = False
+        self.artifacts_unlisted = False
+        self.rest_calls = []
         self.issue_comments = []
         self.issues = {}
         self.recent_discussions = []
@@ -142,6 +150,16 @@ class GitHub:
         self.issues[f"{repo}#{number}"] = {
             "number": number, "title": title, "state": "open", "body": body, "parent": parent,
             "labels": [{"name": name} for name in labels], "html_url": f"https://github.com/{repo}/issues/{number}"}
+
+    def artifact(self, repo, run, folder=None, name=TRANSCRIPT_ARTIFACT):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as packed:
+            for file in sorted(os.listdir(folder)) if folder else ():
+                packed.write(os.path.join(folder, file), file)
+        number = len(self.artifacts) + 1
+        self.artifacts[number] = {
+            "id": number, "name": name, "run": f"{repo}/{run}", "expired": folder is None, "zip": archive.getvalue(),
+            "archive_download_url": f"http://api.github.localhost/repos/{repo}/actions/artifacts/{number}/zip"}
 
     def ask(self, number, title="A new question", at=NOW):
         return self.comment(f"🤖 ❓ **Q{number}** - **{title}**: which way?\n\n➡️ The first way.", at=at)
@@ -253,6 +271,27 @@ class GitHub:
         return None if failure == "landed" else answer(result)
 
     def _rest(self, method, path, payload):
+        path = path.split("?")[0] if method == "GET" else path
+        self.rest_calls.append((method, path))
+        if re.fullmatch(r"/repos/[^/]+/[^/]+/collaborators", path):
+            if self.collaborators_unlisted:
+                return None
+            return [{"login": login, "permissions": {"admin": level == "admin", "push": level in ("admin", "write"),
+                                                     "pull": True}}
+                    for login, level in self.permissions.items()]
+        keys = re.fullmatch(r"/users/([^/]+)/keys", path)
+        if keys:
+            return [{"id": i, "key": key} for i, key in enumerate(self.ssh_keys.get(keys.group(1), []))]
+        run = re.fullmatch(r"/repos/([^/]+/[^/]+)/actions/runs/(\d+)/artifacts", path)
+        if run and self.artifacts_unlisted:
+            return None
+        if run:
+            found = [{k: v for k, v in a.items() if k not in ("zip", "run")}
+                     for a in self.artifacts.values() if a["run"] == "/".join(run.groups())]
+            return {"total_count": len(found), "artifacts": found}
+        archive = re.fullmatch(r"/repos/[^/]+/[^/]+/actions/artifacts/(\d+)/zip", path)
+        if archive:
+            return self.artifacts[int(archive.group(1))]["zip"]
         permission = re.fullmatch(r"/repos/[^/]+/[^/]+/collaborators/([^/]+)/permission", path)
         if permission:
             level = self.permissions.get(permission.group(1), "none")
@@ -292,9 +331,11 @@ class GitHub:
                     data = data and {"data": data}
                 else:
                     data = github._rest(self.command, self.path, request)
-                body = json.dumps(data if data is not None else {"message": "Something went wrong"}).encode()
+                packed = isinstance(data, bytes)
+                body = data if packed else json.dumps(
+                    data if data is not None else {"message": "Something went wrong"}).encode()
                 self.send_response(200 if data is not None else 502)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "application/zip" if packed else "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
