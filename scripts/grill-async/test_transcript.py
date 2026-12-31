@@ -129,6 +129,17 @@ class LockAndOpen(Transcript):
         with open(self.opened) as file:
             self.assertEqual(file.read(), SESSION)
 
+    def test_a_usable_key_opens_it_beside_one_of_an_unsupported_type(self):
+        rsa = self.teammate("percy-ng", "rsa")
+        ecdsa, _ = self.ssh_key("other", "ecdsa")
+        self.locked()
+        os.mkdir(os.path.join(self.github.dir, ".ssh"))
+        shutil.copy(ecdsa, os.path.join(self.github.dir, ".ssh", "id_ed25519"))
+        shutil.copy(rsa, os.path.join(self.github.dir, ".ssh", "id_rsa"))
+        self.ok("transcript", RUN, "--to", self.opened)
+        with open(self.opened) as file:
+            self.assertEqual(file.read(), SESSION)
+
     def test_opening_a_transcript_posts_nothing(self):
         percy = self.teammate("percy-ng")
         self.locked()

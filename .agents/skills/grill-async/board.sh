@@ -1146,8 +1146,12 @@ lock_transcript() {
   echo "Upload it as the artifact $ARTIFACT, kept $KEEP_DAYS days."
 }
 
+closed_to_key() {
+  die 2 "${1:+$1 }Your SSH key, $(listed "${keys[@]}"), is not among the keys the transcript of $run was locked for: the $KEY_TYPES keys that teammates with write access on $GA_REPO had on GitHub when the run saved it. The fix is to add an $KEY_TYPES key of yours on GitHub, at $KEYS_PAGE. It works for later runs only: this transcript stays closed to that key. With another key that was on GitHub then, pass it as --key <SSH private key>."
+}
+
 open_transcript() {
-  local run="$GA_REPO run $RUN" kept locked key keys=() identities=() to
+  local run="$GA_REPO run $RUN" kept locked key kind keys=() identities=() unusable=() to
   if [ -n "${GA_KEY:-}" ]; then
     [ -f "$GA_KEY" ] || die 2 "--key takes your SSH private key, and \"$GA_KEY\" is no file."
     keys=("$GA_KEY")
@@ -1158,6 +1162,14 @@ open_transcript() {
     [ ${#keys[@]} -gt 0 ] ||
       die 2 "No SSH key at ~/.ssh/id_ed25519 or ~/.ssh/id_rsa. Name yours with --key <SSH private key>. A transcript opens with a key that was on your GitHub account, $KEYS_PAGE, when its run saved it."
   fi
+  for key in "${keys[@]}"; do
+    kind=$(ssh-keygen -y -P "" -f "$key" 2>/dev/null </dev/null | sed -n '1s/ .*//p') || true
+    case $kind in
+      "" | ssh-ed25519 | ssh-rsa) identities+=(-i "$key") ;;
+      *) unusable+=("$key is an $kind key") ;;
+    esac
+  done
+  [ ${#identities[@]} -gt 0 ] || closed_to_key "$(listed "${unusable[@]}")."
   command -v age >/dev/null || die 1 "transcript needs age, and it is not installed. Install it, with \`brew install age\` on a Mac."
   kept=$(GA_NAME="$ARTIFACT" gh api "repos/$GA_REPO/actions/runs/$RUN/artifacts" --paginate \
     --jq '.artifacts[] | select(.name == $ENV.GA_NAME) | if .expired then "gone" else "kept" end' \
@@ -1171,11 +1183,10 @@ open_transcript() {
     die 1 "GitHub could not download the transcript of $run. $(cat "$WORK/error")"
   locked=$(find "$WORK/artifact" -type f -name '*.age' | sed -n 1p)
   [ -n "$locked" ] || die 1 "The artifact $ARTIFACT of $run holds no locked transcript."
-  for key in "${keys[@]}"; do identities+=(-i "$key"); done
   if ! age -d "${identities[@]}" -o "$WORK/open" "$locked" 2>"$WORK/error"; then
     grep -q "no identity matched" "$WORK/error" ||
       die 1 "age could not unlock the transcript of $run with $(listed "${keys[@]}"). $(cat "$WORK/error")"
-    die 2 "Your SSH key, $(listed "${keys[@]}"), is not among the keys the transcript of $run was locked for: the $KEY_TYPES keys that teammates with write access on $GA_REPO had on GitHub when the run saved it. The fix is to add your SSH key on GitHub, at $KEYS_PAGE. It works for later runs only: this transcript stays closed to that key. With another key that was on GitHub then, pass it as --key <SSH private key>."
+    closed_to_key
   fi
   locked=$(basename "$locked")
   to=${GA_TO:-grill-async-$RUN-${locked%.age}}
