@@ -17,7 +17,7 @@ The board is the session's only state: every run rebuilds the design tree from `
 
 Every read and write of a board goes through [`board.sh`](board.sh), beside this file. It owns the board's format and every GitHub call: question numbers, markers, the lists in the body, who is team. You bring the judgement and pass it as arguments. Run `board.sh --help` before the first command of a run: it alone describes each command's arguments, what it prints and posts, its limits and when it refuses. This text names the command for each step and holds the judgement rules.
 
-Version stamp: `2026-12-31c`
+Version stamp: `2026-12-31d`
 
 - Pass the version stamp to every command as `--stamp <stamp>`. It shows you work from this text as it is now. When a command answers "load the skill again", read this file again in full and take the stamp from it.
 - Every command first compares this folder with `origin/main`. When they differ, or GitHub cannot be reached for the comparison, it stops with nothing read or posted: end the run and give the driver its message, with the command it prints.
@@ -88,7 +88,6 @@ Every team reply ends the run **counted** or **answered**, the driver's included
   - **A clarification**: the reply asked what the question, its recommendation or a decision means. For a reply you cannot read as one answer, post your reading and a way to confirm: "I read this as X. Reply yes, or say what you meant." That reply backs nothing until its author confirms.
   - **A "can't do"**: the reply asked for an action beside the board: create or edit a Jira ticket, change code, withdraw a question its author may not withdraw. Say what the run can't do, why in one line, and what does settle the question. On the parent-ticket question the three ways out are: reply with the key, write "there is no Jira ticket", or withdraw. Creating the ticket is the driver's own step.
 - **Once per reply.** A team reply with a `Fact:` reply after it in its thread is answered: a later run posts nothing for it. The script only skips the very same text, so this check is yours, from the order `read` prints. One `fact` answers every unanswered reply of its thread, naming each author.
-- **A response is one of the thread's two facts.** A third is refused: the question is then **out of facts**, and the question asked again holds the response.
 - **Where the board cannot take a response**, your report holds the team reply and the response: a closed thread the reply does not reopen, a thread that closes this run, the 🏁 summary's thread.
 - **In your report**: each response you posted with the teammate it answers, each one the board could not take, and, while a parent-ticket question is open, "create the Jira ticket and reply with its key" as the driver's own step.
 

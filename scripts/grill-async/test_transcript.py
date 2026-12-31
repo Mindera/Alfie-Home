@@ -60,6 +60,7 @@ class Transcript(BoardTest):
         self.assertEqual(code, 0, out + err)
         with open(self.opened) as file:
             self.assertEqual(file.read(), SESSION)
+        os.remove(self.opened)
 
     def assert_not_saved(self):
         code, out, err = self.lock()
@@ -156,7 +157,7 @@ class LockAndOpen(Transcript):
     def test_the_opened_transcript_is_readable_by_its_owner_alone(self):
         percy = self.teammate("percy-ng")
         self.locked()
-        self.assert_opens_for(percy)
+        self.assertEqual(self.open_with(percy)[0], 0)
         self.assertEqual(stat.S_IMODE(os.stat(self.opened).st_mode), 0o600)
 
     def test_every_page_of_the_write_access_list_is_locked_for(self):
@@ -215,6 +216,7 @@ class NotSaved(Transcript):
         code, out, err = self.lock()
         self.assertEqual(code, 2, out + err)
         self.assertIn("already holds left-over.jsonl", err)
+        self.assertIn("Transcript not saved", err)
         self.assertIn("Nothing was locked", err)
         self.assertEqual(self.uploaded(), ["left-over.jsonl"])
 
@@ -223,12 +225,20 @@ class NotSaved(Transcript):
         code, out, err = self.run_board("lock", BOARD, self.session)
         self.assertEqual(code, 2, out + err)
         self.assertIn("lock needs --to <folder>", err)
+        self.assertIn("Transcript not saved", err)
+
+    def test_a_transcript_that_is_no_file_is_refused_as_not_saved(self):
+        err = self.refused("lock", BOARD, os.path.join(self.dir, "none.jsonl"), "--to", self.upload)
+        self.assertIn("is no file", err)
+        self.assertIn("Transcript not saved", err)
+        self.assertEqual(self.uploaded(), [])
 
     def assert_refused_inside(self, folder):
         self.teammate("percy-ng")
         code, out, err = self.run_board("lock", BOARD, os.path.join(folder, "session.jsonl"), "--to", folder)
         self.assertEqual(code, 2, out + err)
         self.assertIn("nothing unlocked may be there", err)
+        self.assertIn("Transcript not saved", err)
         self.assertEqual(os.listdir(folder), ["session.jsonl"])
 
     def test_a_transcript_inside_the_upload_folder_is_refused(self):
@@ -253,6 +263,14 @@ class Gone(Transcript):
     def test_an_artifact_past_its_90_days_is_gone(self):
         self.github.artifact(REPO, 4242, expired=True)
         self.assertIn("have passed", self.assert_gone())
+
+    def test_a_gone_transcript_is_not_blamed_on_the_key(self):
+        self.github.artifact(REPO, 4242, expired=True)
+        ecdsa, _ = self.ssh_key("other", "ecdsa")
+        for key in (["--key", ecdsa], []):
+            err = self.refused("transcript", RUN, "--to", self.opened, *key)
+            self.assertIn("90 days, and they have passed", err)
+            self.assertNotIn("settings/keys", err)
 
     def test_a_run_with_no_transcript_says_so(self):
         self.github.artifact(REPO, 4242, self.dir, name="something-else")
@@ -292,6 +310,25 @@ class Refused(Transcript):
         err = self.refused("transcript", RUN, "--to", self.opened)
         self.assertIn("No SSH key at ~/.ssh/id_ed25519 or ~/.ssh/id_rsa", err)
         self.assertIn("--key <SSH private key>", err)
+        self.assertIn("add an ssh-ed25519 or ssh-rsa key of yours on GitHub, at https://github.com/settings/keys", err)
+        self.assertIn("later runs only", err)
+
+    def test_a_folder_to_write_to_is_refused_with_nothing_put_in_it(self):
+        percy = self.locked_for_percy()
+        os.mkdir(self.opened)
+        err = self.refused("transcript", RUN, "--key", percy, "--to", self.opened)
+        self.assertIn("--to takes the file to write the transcript to", err)
+        self.assertIn("is a folder", err)
+        self.assertEqual(os.listdir(self.opened), [])
+
+    def test_a_file_already_there_is_not_overwritten(self):
+        percy = self.locked_for_percy()
+        with open(self.opened, "w") as file:
+            file.write("mine")
+        err = self.refused("transcript", RUN, "--key", percy, "--to", self.opened)
+        self.assertIn("is already there", err)
+        with open(self.opened) as file:
+            self.assertEqual(file.read(), "mine")
 
     def test_a_key_that_is_no_file_is_refused(self):
         self.locked_for_percy()

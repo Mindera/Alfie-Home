@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The board script of /grill-async: every fixed step on a board, one GitHub Discussion.
-# Needs only `gh`, and `age` for lock and transcript. All JSON work rides on `gh --jq`.
+# Needs only `gh`; lock and transcript also need `age`, and transcript `ssh-keygen`. All JSON work rides on `gh --jq`.
 set -euo pipefail
 
 # Raise this with the "Version stamp" line of SKILL.md in every change to this folder.
-STAMP="2026-12-31c"
+STAMP="2026-12-31d"
 
 DEFAULT_AGREEMENTS=2
 MAX_FACTS=2
@@ -88,13 +88,14 @@ SSH keys of every teammate with write access on the board's repo, and writes the
 alone to --to, the folder the job uploads as the artifact $ARTIFACT, and refuses a
 folder that already holds anything. It takes $KEY_TYPES keys and skips the
 other types. With no such key at all, when GitHub does not give the keys, or when the
-locking fails, it says "Transcript not saved", leaves nothing in that folder and exits 1.
+locking fails, it says "Transcript not saved", leaves nothing in that folder and exits 1. A
+call it refuses says "Transcript not saved" too, and exits 2.
 transcript downloads that artifact of a run and unlocks it with your SSH key: --key, else
 ~/.ssh/id_ed25519 and ~/.ssh/id_rsa. <run> is the run's URL or <owner/repo>#<run id>. It writes
-the transcript to --to, else to a file in this folder, and posts nothing. A key that was not on
-your GitHub account when the run saved the transcript does not open it: add one at
-$KEYS_PAGE, which works for later runs only. An artifact is kept $KEEP_DAYS days, and
-then the transcript is gone. Both commands need age.
+the transcript to --to, else to a file in this folder, never over a file that is there, and
+posts nothing. A key that was not on your GitHub account when the run saved the transcript does
+not open it: add one at $KEYS_PAGE, which works for later runs only. An
+artifact is kept $KEEP_DAYS days, and then the transcript is gone. Both commands need age.
 --stamp takes the version stamp written in SKILL.md, beside this script.
 Every command first compares this folder with origin/main of Mindera/Alfie-Home and stops when
 they differ. --dev lets a differing folder run, to try a skill change before it merges.
@@ -1105,17 +1106,21 @@ not_saved() {
   die 1 "Transcript not saved: $1 Nothing was put in $TO for an upload. The board work stands."
 }
 
+not_locked() {
+  die 2 "Transcript not saved: $1 Nothing was locked."
+}
+
 lock_transcript() {
   local file=$1 name held logins login keys locked=() keyless=() unread=()
-  [ -f "$file" ] || die 2 "lock takes the transcript file to lock, and \"$file\" is no file."
-  [ -n "${GA_TO:-}" ] || die 2 "lock needs --to <folder>, the folder the job uploads. See board.sh --help."
+  [ -f "$file" ] || not_locked "lock takes the transcript file to lock, and \"$file\" is no file."
+  [ -n "${GA_TO:-}" ] || not_locked "lock needs --to <folder>, the folder the job uploads. See board.sh --help."
   TO=$GA_TO
   mkdir -p "$TO" || die 1 "The folder $TO could not be made."
   [[ $(cd "$(dirname "$file")" && pwd -P)/ != "$(cd "$TO" && pwd -P)"/* ]] ||
-    die 2 "$file is inside $TO, the folder that is uploaded, and nothing unlocked may be there. Keep the transcript elsewhere. Nothing was locked."
+    not_locked "$file is inside $TO, the folder that is uploaded, and nothing unlocked may be there. Keep the transcript elsewhere."
   held=$(ls -A "$TO" | sed -n 1p)
   [ -z "$held" ] ||
-    die 2 "$TO already holds $held, and everything in that folder is uploaded. Give lock an empty folder. Nothing was locked."
+    not_locked "$TO already holds $held, and everything in that folder is uploaded. Give lock an empty folder."
   command -v age >/dev/null || not_saved "age is not installed."
   logins=$(gh api "repos/$GA_REPO/collaborators" --paginate --jq '.[] | select(.permissions.push) | .login' \
     2>"$WORK/error" </dev/null) ||
@@ -1146,21 +1151,35 @@ lock_transcript() {
   echo "Upload it as the artifact $ARTIFACT, kept $KEEP_DAYS days."
 }
 
+key_fix() {
+  echo "The fix is to add an $KEY_TYPES key of yours on GitHub, at $KEYS_PAGE. It works for later runs only: this transcript stays closed to that key."
+}
+
 closed_to_key() {
-  die 2 "${1:+$1 }Your SSH key, $(listed "${keys[@]}"), is not among the keys the transcript of $run was locked for: the $KEY_TYPES keys that teammates with write access on $GA_REPO had on GitHub when the run saved it. The fix is to add an $KEY_TYPES key of yours on GitHub, at $KEYS_PAGE. It works for later runs only: this transcript stays closed to that key. With another key that was on GitHub then, pass it as --key <SSH private key>."
+  die 2 "${1:+$1 }Your SSH key, $(listed "${keys[@]}"), is not among the keys the transcript of $run was locked for: the $KEY_TYPES keys that teammates with write access on $GA_REPO had on GitHub when the run saved it. $(key_fix) With another key that was on GitHub then, pass it as --key <SSH private key>."
 }
 
 open_transcript() {
   local run="$GA_REPO run $RUN" kept locked key kind keys=() identities=() unusable=() to
+  [ ! -d "${GA_TO:-}" ] ||
+    die 2 "--to takes the file to write the transcript to, and \"$GA_TO\" is a folder. Name a file in it. Nothing was downloaded."
+  [ -z "${GA_KEY:-}" ] || [ -f "$GA_KEY" ] || die 2 "--key takes your SSH private key, and \"$GA_KEY\" is no file."
+  kept=$(GA_NAME="$ARTIFACT" gh api "repos/$GA_REPO/actions/runs/$RUN/artifacts" --paginate \
+    --jq '.artifacts[] | select(.name == $ENV.GA_NAME) | if .expired then "gone" else "kept" end' \
+    2>"$WORK/error" </dev/null) || die 1 "GitHub could not read $run. $(cat "$WORK/error")"
+  if [ -z "$kept" ]; then
+    die 2 "$run has no transcript. Its summary page says \"transcript not saved\" when the save failed. A transcript is also kept $KEEP_DAYS days only: after that it is gone for good."
+  elif ! grep -q kept <<<"$kept"; then
+    die 2 "The transcript of $run is gone: a transcript is kept $KEEP_DAYS days, and they have passed."
+  fi
   if [ -n "${GA_KEY:-}" ]; then
-    [ -f "$GA_KEY" ] || die 2 "--key takes your SSH private key, and \"$GA_KEY\" is no file."
     keys=("$GA_KEY")
   else
     for key in "$HOME/.ssh/id_ed25519" "$HOME/.ssh/id_rsa"; do
       [ ! -f "$key" ] || keys+=("$key")
     done
     [ ${#keys[@]} -gt 0 ] ||
-      die 2 "No SSH key at ~/.ssh/id_ed25519 or ~/.ssh/id_rsa. Name yours with --key <SSH private key>. A transcript opens with a key that was on your GitHub account, $KEYS_PAGE, when its run saved it."
+      die 2 "No SSH key at ~/.ssh/id_ed25519 or ~/.ssh/id_rsa. Name yours with --key <SSH private key>: the transcript of $run opens with a key that was on your GitHub account when the run saved it. With no such key, it cannot be opened. $(key_fix)"
   fi
   for key in "${keys[@]}"; do
     kind=$(ssh-keygen -y -P "" -f "$key" 2>/dev/null </dev/null | sed -n '1s/ .*//p') || true
@@ -1171,26 +1190,19 @@ open_transcript() {
   done
   [ ${#identities[@]} -gt 0 ] || closed_to_key "$(listed "${unusable[@]}")."
   command -v age >/dev/null || die 1 "transcript needs age, and it is not installed. Install it, with \`brew install age\` on a Mac."
-  kept=$(GA_NAME="$ARTIFACT" gh api "repos/$GA_REPO/actions/runs/$RUN/artifacts" --paginate \
-    --jq '.artifacts[] | select(.name == $ENV.GA_NAME) | if .expired then "gone" else "kept" end' \
-    2>"$WORK/error" </dev/null) || die 1 "GitHub could not read $run. $(cat "$WORK/error")"
-  if [ -z "$kept" ]; then
-    die 2 "$run has no transcript. Its summary page says \"transcript not saved\" when the save failed. A transcript is also kept $KEEP_DAYS days only: after that it is gone for good."
-  elif ! grep -q kept <<<"$kept"; then
-    die 2 "The transcript of $run is gone: a transcript is kept $KEEP_DAYS days, and they have passed."
-  fi
   gh run download "$RUN" -R "$GA_REPO" -n "$ARTIFACT" -D "$WORK/artifact" >/dev/null 2>"$WORK/error" </dev/null ||
     die 1 "GitHub could not download the transcript of $run. $(cat "$WORK/error")"
   locked=$(find "$WORK/artifact" -type f -name '*.age' | sed -n 1p)
   [ -n "$locked" ] || die 1 "The artifact $ARTIFACT of $run holds no locked transcript."
+  to=$(basename "$locked")
+  to=${GA_TO:-grill-async-$RUN-${to%.age}}
+  [ ! -e "$to" ] || die 2 "$to is already there, and transcript overwrites nothing. Move it away or name another file with --to."
   umask 077
   if ! age -d "${identities[@]}" -o "$WORK/open" "$locked" 2>"$WORK/error"; then
     grep -q "no identity matched" "$WORK/error" ||
       die 1 "age could not unlock the transcript of $run with $(listed "${keys[@]}"). $(cat "$WORK/error")"
     closed_to_key
   fi
-  locked=$(basename "$locked")
-  to=${GA_TO:-grill-async-$RUN-${locked%.age}}
   mv "$WORK/open" "$to" || die 1 "The unlocked transcript could not be written to $to."
   echo "Transcript of $run, unlocked: $to"
 }
