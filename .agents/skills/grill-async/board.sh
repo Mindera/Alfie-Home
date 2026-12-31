@@ -85,8 +85,9 @@ nothing else. A wayfinder source ticket is also closed, and --map-line, needed f
 with the ticket's link to the map's Decisions so far.
 lock is the job's step, not the agent's: it locks a run's saved session with age for the GitHub
 SSH keys of every teammate with write access on the board's repo, and writes the locked file
-alone to --to, the folder the job uploads as the artifact $ARTIFACT. It takes
-$KEY_TYPES keys and skips the other types. With no such key at all, or when the
+alone to --to, the folder the job uploads as the artifact $ARTIFACT, and refuses a
+folder that already holds anything. It takes $KEY_TYPES keys and skips the
+other types. With no such key at all, when GitHub does not give the keys, or when the
 locking fails, it says "Transcript not saved", leaves nothing in that folder and exits 1.
 transcript downloads that artifact of a run and unlocks it with your SSH key: --key, else
 ~/.ssh/id_ed25519 and ~/.ssh/id_rsa. <run> is the run's URL or <owner/repo>#<run id>. It writes
@@ -1105,13 +1106,16 @@ not_saved() {
 }
 
 lock_transcript() {
-  local file=$1 name logins login keys locked=() keyless=() unread=()
+  local file=$1 name held logins login keys locked=() keyless=() unread=()
   [ -f "$file" ] || die 2 "lock takes the transcript file to lock, and \"$file\" is no file."
   [ -n "${GA_TO:-}" ] || die 2 "lock needs --to <folder>, the folder the job uploads. See board.sh --help."
   TO=$GA_TO
   mkdir -p "$TO" || die 1 "The folder $TO could not be made."
   [[ $(cd "$(dirname "$file")" && pwd -P)/ != "$(cd "$TO" && pwd -P)"/* ]] ||
     die 2 "$file is inside $TO, the folder that is uploaded, and nothing unlocked may be there. Keep the transcript elsewhere. Nothing was locked."
+  held=$(ls -A "$TO" | sed -n 1p)
+  [ -z "$held" ] ||
+    die 2 "$TO already holds $held, and everything in that folder is uploaded. Give lock an empty folder. Nothing was locked."
   command -v age >/dev/null || not_saved "age is not installed."
   logins=$(gh api "repos/$GA_REPO/collaborators" --paginate --jq '.[] | select(.permissions.push) | .login' \
     2>"$WORK/error" </dev/null) ||

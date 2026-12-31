@@ -112,7 +112,10 @@ class LockAndOpen(Transcript):
         self.assertIn("locked for 1 teammate: @percy-ng.", out)
         self.assertIn("No ssh-ed25519 or ssh-rsa key on GitHub, so they cannot open it: @nhathoang-mindera.", out)
         code, out, err = self.open_with(ecdsa)
-        self.assertNotEqual(code, 0, out + err)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("is an ecdsa-sha2-nistp256 key", err)
+        self.assertIn("not among the keys", err)
+        self.assertIn("https://github.com/settings/keys", err)
         self.assertFalse(os.path.exists(self.opened))
         self.assert_opens_for(rsa)
 
@@ -163,6 +166,23 @@ class NotSaved(Transcript):
         err = self.assert_not_saved()
         self.assertIn("GitHub did not give the SSH keys of @nhathoang-mindera, @percy-ng", err)
         self.assertNotIn("has an ssh-ed25519 or ssh-rsa key", err)
+
+    def test_an_upload_folder_that_already_holds_a_file_is_refused(self):
+        self.teammate("percy-ng")
+        os.mkdir(self.upload)
+        with open(os.path.join(self.upload, "left-over.jsonl"), "w") as file:
+            file.write(SESSION)
+        code, out, err = self.lock()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("already holds left-over.jsonl", err)
+        self.assertIn("Nothing was locked", err)
+        self.assertEqual(self.uploaded(), ["left-over.jsonl"])
+
+    def test_lock_without_an_upload_folder_is_refused(self):
+        self.teammate("percy-ng")
+        code, out, err = self.run_board("lock", BOARD, self.session)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("lock needs --to <folder>", err)
 
     def assert_refused_inside(self, folder):
         self.teammate("percy-ng")
