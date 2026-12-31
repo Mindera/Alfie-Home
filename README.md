@@ -38,6 +38,7 @@ Alfie-Home/
 ├── onboard.sh                    the interactive setup wizard for a new team member
 ├── bootstrap.sh                  clones the missing repos and reports readiness
 ├── scripts/jira-sync/            reports Jira tickets that disagree with their GitHub issues
+├── scripts/grill-async/          tests for the /grill-async board script and its version stamp
 │
 ├── Alfie-iOS/                    each of these is its own git clone,
 ├── Alfie-Android/                ignored by this repo
